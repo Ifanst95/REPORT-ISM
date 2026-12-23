@@ -1,0 +1,6 @@
+{
+  "name": "Report ISM Dashboard",
+  "description": "Plant ISM Report Management and Data Sync Tool for CSR, fOrBa, and Report Portal",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
