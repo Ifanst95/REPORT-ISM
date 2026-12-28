@@ -629,7 +629,7 @@ export default function App() {
             <div className="inline-flex p-3 bg-[#e2efda] text-[#385723] rounded-2xl mb-1">
               <FileSpreadsheet className="w-10 h-10" />
             </div>
-            <h1 className="text-2xl sm:text-3xl font-bold text-[#385723]">REPORT HARIAN</h1>
+            <h1 className="text-2xl sm:text-3xl font-bold text-[#385723]">LAPORAN</h1>
             <p className="text-sm text-gray-600">Plant Nutrisari • Atur informasi tanggal, shift, dan penanggung jawab, lalu pilih jenis laporan.</p>
           </div>
 
@@ -716,7 +716,7 @@ export default function App() {
             </div>
             <h1 className="text-2xl sm:text-3xl font-bold text-[#385723] flex items-center gap-2">
               <FileSpreadsheet className="w-8 h-8 text-[#548235]" />
-              REPORT HARIAN — {activeMenu === 'ISM' ? 'REPORT ISM' : 'REPORT SHIFT'}
+              LAPORAN — {activeMenu === 'ISM' ? 'REPORT ISM' : 'REPORT SHIFT'}
             </h1>
             <p className="text-sm text-[#555] mt-1">
               Tanggal: <span className="font-semibold">{tanggal}</span> | Shift: <span className="font-semibold">{shift}</span> | PJ: <span className="font-semibold">{pj}</span>
