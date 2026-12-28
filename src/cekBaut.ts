@@ -212,7 +212,23 @@ export const applyCekBaut = <T extends CekBautBatchLike>(
           const f = ev.forms.trim().toLowerCase();
           return f === 'baut' || f.includes('awal') || f.includes('ganti batch');
         });
-        if (!firstRelevant) {
+        // Shift 2: batch yang cek bautnya sudah dilakukan di shift 1 dan
+        // tidak ada form cek baru di shift 2 berstatus LANJUTAN SHIFT 1.
+        // Form sampai 1 jam sebelum shift 2 mulai dianggap cek shift 2.
+        const isRelevant = (f: string) =>
+          f === 'baut' || f.includes('awal') || f.includes('ganti batch');
+        const relevantAll = best.filter(({ ev }) => isRelevant(ev.forms.trim().toLowerCase()));
+        const curFrom = new Date(opts.windowStart.getTime() - 3600 * 1000);
+        const prevFrom = new Date(opts.windowStart.getTime() - 9 * 3600 * 1000);
+        const hasCurrent = relevantAll.some(
+          ({ ev }) => ev.t && ev.t >= curFrom && ev.t <= until
+        );
+        const hasPrevShift = relevantAll.some(
+          ({ ev }) => ev.t && ev.t >= prevFrom && ev.t < curFrom
+        );
+        if (opts.shift === '2' && !hasCurrent && hasPrevShift) {
+          cekVal = 'LANJUTAN SHIFT 1';
+        } else if (!firstRelevant) {
           cekVal = 'OK CEK BAUT';
         } else {
           const f = firstRelevant.ev.forms.trim().toLowerCase();
