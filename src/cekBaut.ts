@@ -199,12 +199,22 @@ export const applyCekBaut = <T extends CekBautBatchLike>(
             if (aIn !== bIn) return aIn - bIn;
             return (a.ev.t?.getTime() ?? 0) - (b.ev.t?.getTime() ?? 0);
           });
-        const formsUnik: string[] = [];
-        best.forEach(({ ev }) => {
-          const f = ev.forms.trim();
-          if (f && !formsUnik.includes(f)) formsUnik.push(f);
-        });
-        cekVal = formsUnik.join(' + ');
+        // Utamakan form di sekitar jendela shift laporan ini.
+        const inWindow = best.filter(({ ev }) => ev.t && ev.t >= from && ev.t <= until);
+        const poolForms = (inWindow.length ? inWindow : best).map(({ ev }) =>
+          ev.forms.trim().toLowerCase()
+        );
+        // Forms fOrBa asli: "Baut" (awal shift), "Ganti Batch",
+        // "Ganti Batch, Roll Sama", "Ganti Roll", "Packing TS".
+        const labels: string[] = [];
+        if (poolForms.some((f) => f === 'baut' || f.includes('awal'))) {
+          labels.push('Cek Baut Awal Shift OK');
+        }
+        if (poolForms.some((f) => f.includes('ganti batch'))) {
+          labels.push('Cek Baut Ganti Batch OK');
+        }
+        if (!labels.length) labels.push('Cek Baut OK');
+        cekVal = labels.join(' + ');
         terisi++;
       } else if (
         opts.shift === '2' &&
