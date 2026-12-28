@@ -208,12 +208,12 @@ export const applyCekBaut = <T extends CekBautBatchLike>(
         // "Ganti Batch, Roll Sama", "Ganti Roll", "Packing TS".
         const labels: string[] = [];
         if (poolForms.some((f) => f === 'baut' || f.includes('awal'))) {
-          labels.push('Cek Baut Awal Shift OK');
+          labels.push('OK CEK AWAL SHIFT');
         }
         if (poolForms.some((f) => f.includes('ganti batch'))) {
-          labels.push('Cek Baut Ganti Batch OK');
+          labels.push('OK CEK GANTI BATCH');
         }
-        if (!labels.length) labels.push('Cek Baut OK');
+        if (!labels.length) labels.push('OK CEK BAUT');
         cekVal = labels.join(' + ');
         terisi++;
       } else if (
