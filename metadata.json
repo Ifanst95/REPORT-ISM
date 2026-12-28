@@ -1,5 +1,5 @@
 {
-  "name": "LAPORAN",
+  "name": "LAPORAN PRODUKSI",
   "description": "Plant Daily Report Management Tool for REPORT ISM and REPORT SHIFT",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
