@@ -80,7 +80,7 @@ function normalizeMesinKey(s: string): string {
   m = str.match(/10\s*line\s*0?(\d+)/i);
   if (m) return "10 LINE " + (+m[1]);
   if (/omag/i.test(str) && /packing/i.test(str)) return "Packing OMAG";
-  if (/omag/i.test(str)) return "Filling 10 Line Sticpack OMAG";
+  if (/omag/i.test(str)) return "Filling OMAG";
   return str.toUpperCase();
 }
 

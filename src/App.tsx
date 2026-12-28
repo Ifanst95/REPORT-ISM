@@ -42,11 +42,12 @@ const BLOCKS: MachineBlock[] = [];
   const enam = ["C01", "C02", "C03", "C04", "C05", "C06", "C07", "C08", "C09", "C10", "C11", "C12", "C13", "C14", "C15", "C16", "C18", "C19"];
   enam.forEach(c => { BLOCKS.push({ name: "6 LINE " + c, start: row, slots: 5 }); row += 5; });
   BLOCKS.push({ name: "10 LINE 1", start: 96, slots: 3 });
-  BLOCKS.push({ name: "10 LINE 3", start: 99, slots: 3 });
-  BLOCKS.push({ name: "10 LINE 4", start: 102, slots: 3 });
-  BLOCKS.push({ name: "Filling 10 Line Sticpack OMAG", start: 105, slots: 7 });
-  BLOCKS.push({ name: "Packing OMAG", start: 112, slots: 5 });
-  BLOCKS.push({ name: "Packing OMAG", start: 117, slots: 14, defaultStatus: "Pendingan " });
+  BLOCKS.push({ name: "10 LINE 2", start: 99, slots: 3 });
+  BLOCKS.push({ name: "10 LINE 3", start: 102, slots: 3 });
+  BLOCKS.push({ name: "10 LINE 4", start: 105, slots: 3 });
+  BLOCKS.push({ name: "Filling OMAG", start: 108, slots: 7 });
+  BLOCKS.push({ name: "Packing OMAG", start: 115, slots: 5 });
+  BLOCKS.push({ name: "Packing OMAG", start: 120, slots: 14, defaultStatus: "Pendingan " });
 })();
 
 const CSR_URL = "https://docs.google.com/spreadsheets/d/1rgFh6Tnu9M0QZPCorwUBXtnzMz4G5UPj88zFq9d-lIk/gviz/tq?tqx=out:csv&gid=465219192";
@@ -113,8 +114,33 @@ export default function App() {
     m = str.match(/10\s*line\s*0?(\d+)/i);
     if (m) return "10 LINE " + (+m[1]);
     if (/omag/i.test(str) && /packing/i.test(str)) return "Packing OMAG";
-    if (/omag/i.test(str)) return "Filling 10 Line Sticpack OMAG";
+    if (/omag/i.test(str)) return "Filling OMAG";
     return str.toUpperCase();
+  };
+
+  const calcTotalRuntime = (machineName: string, counterStr: string): string => {
+    const val = parseFloat(counterStr);
+    if (isNaN(val)) return "";
+    let divisor = 0;
+    const upper = machineName.toUpperCase();
+    if (upper.startsWith("6 LINE C")) {
+      const numStr = upper.replace("6 LINE C", "");
+      const num = parseInt(numStr, 10);
+      if (num >= 1 && num <= 12) {
+        divisor = 420;
+      } else if (num >= 13 && num <= 19) {
+        divisor = 510;
+      }
+    } else if (upper.startsWith("10 LINE")) {
+      divisor = 1000;
+    } else if (upper.includes("FILLING OMAG")) {
+      divisor = 600;
+    } else if (upper.includes("PACKING OMAG")) {
+      divisor = 600;
+    }
+    if (!divisor) return "";
+    const res = val / divisor;
+    return res % 1 === 0 ? res.toString() : res.toFixed(2);
   };
 
   const mapMesinFOrBa = (s: string): string => {
@@ -519,7 +545,7 @@ export default function App() {
     if (activeMenu === 'ISM') {
       aoa[4] = ["MESIN", "STATUS MESIN \nON/OFF", "NO WO BY CSR", "NO BATCH", "CEK BAUT AWAL SHIFT ATAU GANTI BATCH", "STATUS REPORT PORTAL"];
     } else {
-      aoa[4] = ["MESIN", "NO WO BY CSR", "NO BATCH", "ITEM", "COUNTER"];
+      aoa[4] = ["MESIN", "NO WO BY CSR", "NO BATCH", "ITEM", "COUNTER", "TOTAL RUNTIME"];
     }
 
     const merges: XLSX.Range[] = [];
@@ -554,7 +580,8 @@ export default function App() {
             woDisplay,
             bt.batch,
             bt.item, // Full Item from CSR
-            bt.status // Counter
+            bt.status, // Counter
+            calcTotalRuntime(b.name, bt.status) // Total Runtime
           ];
         }
       }
@@ -570,7 +597,7 @@ export default function App() {
     } else {
       ws["!cols"] = [
         { wch: 24.08 }, { wch: 19.5 }, { wch: 13.86 }, { wch: 35 },
-        { wch: 20 }
+        { wch: 20 }, { wch: 18 }
       ];
     }
 
@@ -787,26 +814,27 @@ export default function App() {
                   <th className="p-2 border border-gray-400 text-center">NO BATCH</th>
                   <th className="p-2 border border-gray-400 text-center">{activeMenu === 'ISM' ? 'CEK BAUT (AWAL SHIFT / GANTI BATCH)' : 'ITEM'}</th>
                   <th className="p-2 border border-gray-400 text-center">{activeMenu === 'ISM' ? 'STATUS REPORT PORTAL' : 'COUNTER'}</th>
+                  {activeMenu === 'SHIFT' && <th className="p-2 border border-gray-400 text-center">TOTAL RUNTIME</th>}
                 </tr>
               </thead>
               <tbody>
                 <tr className="bg-gray-50">
                   <td className="p-2 border border-gray-300 text-center text-gray-500 font-mono">1</td>
                   <td colSpan={activeMenu === 'ISM' ? 2 : 1} className="p-2 border border-gray-300 font-bold">TANGGAL</td>
-                  <td colSpan={activeMenu === 'ISM' ? 4 : 4} className="p-2 border border-gray-300 font-medium">{tanggal}</td>
+                  <td colSpan={activeMenu === 'ISM' ? 4 : 5} className="p-2 border border-gray-300 font-medium">{tanggal}</td>
                 </tr>
                 <tr className="bg-gray-50">
                   <td className="p-2 border border-gray-300 text-center text-gray-500 font-mono">2</td>
                   <td colSpan={activeMenu === 'ISM' ? 2 : 1} className="p-2 border border-gray-300 font-bold">SHIFT</td>
-                  <td colSpan={activeMenu === 'ISM' ? 4 : 4} className="p-2 border border-gray-300 font-medium">{shift}</td>
+                  <td colSpan={activeMenu === 'ISM' ? 4 : 5} className="p-2 border border-gray-300 font-medium">{shift}</td>
                 </tr>
                 <tr className="bg-gray-50">
                   <td className="p-2 border border-gray-300 text-center text-gray-500 font-mono">3</td>
                   <td colSpan={activeMenu === 'ISM' ? 2 : 1} className="p-2 border border-gray-300 font-bold">PENANGGUNG JAWAB</td>
-                  <td colSpan={activeMenu === 'ISM' ? 4 : 4} className="p-2 border border-gray-300 font-medium">{pj}</td>
+                  <td colSpan={activeMenu === 'ISM' ? 4 : 5} className="p-2 border border-gray-300 font-medium">{pj}</td>
                 </tr>
                 <tr className="bg-gray-50">
-                  <td className="p-2 border border-gray-300 text-center text-gray-500 font-mono" colSpan={activeMenu === 'ISM' ? 7 : 6}></td>
+                  <td className="p-2 border border-gray-300 text-center text-gray-500 font-mono" colSpan={activeMenu === 'ISM' ? 7 : 7}></td>
                 </tr>
 
                 {BLOCKS.map((b, i) => {
@@ -880,6 +908,11 @@ export default function App() {
                             className="w-full p-1 text-center bg-transparent outline-none focus:bg-white rounded text-xs"
                           />
                         </td>
+                        {activeMenu === 'SHIFT' && (
+                          <td className="p-1.5 border border-gray-300 bg-gray-50 text-center text-xs font-medium text-gray-700">
+                            {calcTotalRuntime(b.name, bt.status)}
+                          </td>
+                        )}
                       </tr>
                     );
                   });
