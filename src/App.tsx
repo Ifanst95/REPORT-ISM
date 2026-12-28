@@ -218,6 +218,23 @@ export default function App() {
     });
   };
 
+  // Report SHIFT: kolom COUNTER baris kedua dan seterusnya pada tiap mesin
+  // mengambil data yang sama dari baris pertama mesin tersebut.
+  const samakanCounterBarisPertama = (
+    currentState: { batches: BatchItem[] }[]
+  ): { batches: BatchItem[] }[] =>
+    currentState.map(block => {
+      const first = String(block.batches[0]?.status || "").trim();
+      if (!first) return block;
+      return {
+        batches: block.batches.map((bt, i) =>
+          i === 0 || (!String(bt.wo || "").trim() && !String(bt.batch || "").trim())
+            ? bt
+            : { ...bt, status: first }
+        ),
+      };
+    });
+
   const tarikCSR = async (): Promise<boolean> => {
     setMsg(`Menarik CSR ONLINE 1.0 (PIVOT PROSES) untuk ${tanggal} Shift ${shift}...`);
     try {
@@ -300,6 +317,8 @@ export default function App() {
       if (activeMenu === 'ISM') {
         const resCek = applyCekBautToStateISM(updatedState, cekEventsRef.current);
         newState = resCek.newState;
+      } else {
+        newState = samakanCounterBarisPertama(updatedState);
       }
 
       stateRef.current = newState;
@@ -483,6 +502,8 @@ export default function App() {
       if (activeMenu === 'ISM') {
         const resCek = applyCekBautToStateISM(updatedState, cekEventsRef.current);
         newState = resCek.newState;
+      } else {
+        newState = samakanCounterBarisPertama(updatedState);
       }
 
       stateRef.current = newState;
@@ -517,8 +538,9 @@ export default function App() {
       }
       batches[batchIdx] = { ...batches[batchIdx], [field]: val };
       copy[blockIdx] = { batches };
-      stateRef.current = copy;
-      return copy;
+      const result = activeMenu === 'SHIFT' ? samakanCounterBarisPertama(copy) : copy;
+      stateRef.current = result;
+      return result;
     });
   };
 
