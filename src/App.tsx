@@ -167,6 +167,13 @@ export default function App() {
   const normalizeWO = (s: any): string =>
     String(s ?? "").trim().replace(/\s+/g, " ").toUpperCase();
 
+  // Kunci nomer batch: FNQL24AJ, GQL24AJ, QL24AJ dianggap batch yang sama.
+  const normalizeBatchKey = (s: any): string => {
+    const clean = String(s ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const qlIdx = clean.indexOf("QL");
+    return qlIdx >= 0 ? clean.slice(qlIdx) : clean;
+  };
+
   const getFourDigitWO = (s: any): string => {
     const clean = String(s ?? "").trim().toUpperCase();
     if (!clean) return "";
@@ -287,7 +294,7 @@ export default function App() {
           batch: x.batch,
           item: x.item,
           cek: activeMenu === 'SHIFT' ? x.item : "",
-          status: (activeMenu === 'ISM' ? statusMapRef.current[normalizeWO(x.wo)] : counterMapRef.current[normalizeWO(x.wo)]) || "",
+          status: (activeMenu === 'ISM' ? statusMapRef.current[normalizeWO(x.wo)] : counterMapRef.current[normalizeBatchKey(x.batch)]) || "",
           ket: "",
           isCarryOver: x.isCarryOver
         }));
@@ -400,6 +407,7 @@ export default function App() {
         const rows = XLSX.utils.sheet_to_json<any[]>(wb.Sheets[sn], { header: 1, raw: true, defval: "" });
         let headerIdx = -1;
         let woCol = -1;
+        let batchCol = -1;
         let statusCol = -1;
         let counterCol = -1;
 
@@ -411,12 +419,16 @@ export default function App() {
           let s = cells.findIndex(
             c => c === "nama status" || c === "status name" || c === "statusname" || c === "status"
           );
-          let cIdx = cells.findIndex(
-            c => c.includes("qty counter") || c.includes("counter/batch") || c.includes("qty counter/batch") || c.includes("counter") || c.includes("count") || c.includes("hasil") || c.includes("qty")
-          );
-          if (w >= 0 && (activeMenu === 'ISM' ? s >= 0 : cIdx >= 0)) {
+          const bIdx = cells.findIndex(c => c.includes("batch"));
+          // Counter diambil dari kolom Qty Counter/Batch.
+          let cIdx = cells.findIndex(c => c === "qty counter batch");
+          if (cIdx < 0) cIdx = cells.findIndex(c => c.includes("qty counter"));
+          if (cIdx < 0) cIdx = cells.findIndex(c => c.includes("counter"));
+          if (cIdx < 0) cIdx = cells.findIndex(c => c.includes("count") || c.includes("hasil") || c.includes("qty"));
+          if (activeMenu === 'ISM' ? (w >= 0 && s >= 0) : (bIdx >= 0 && cIdx >= 0)) {
             headerIdx = i;
             woCol = w;
+            batchCol = bIdx;
             statusCol = s;
             counterCol = cIdx;
             break;
@@ -427,8 +439,10 @@ export default function App() {
           headerIdx = 0;
           const cells = (rows[0] || []).map(normalizeHeaderCell);
           woCol = cells.findIndex(c => c.includes("wo"));
+          batchCol = cells.findIndex(c => c.includes("batch"));
           statusCol = cells.findIndex(c => c.includes("status") || c.includes("nama"));
-          counterCol = cells.findIndex(c => c.includes("counter") || c.includes("count") || c.includes("qty"));
+          counterCol = cells.findIndex(c => c.includes("qty counter"));
+          if (counterCol < 0) counterCol = cells.findIndex(c => c.includes("counter") || c.includes("count") || c.includes("qty"));
           if (woCol < 0) woCol = 0;
           if (activeMenu === 'ISM' && statusCol < 0) statusCol = 1;
           if (activeMenu === 'SHIFT' && counterCol < 0) counterCol = 1;
@@ -437,18 +451,21 @@ export default function App() {
         if (headerIdx < 0) return;
 
         rows.slice(headerIdx + 1).forEach(r => {
-          const woKey = normalizeWO(r[woCol]);
-          if (!woKey) return;
           if (activeMenu === 'ISM') {
+            const woKey = normalizeWO(r[woCol]);
+            if (!woKey) return;
             const statusVal = statusCol >= 0 ? String(r[statusCol] ?? "").trim().replace(/\s+/g, " ") : "";
             if (statusVal) {
               statusMap[woKey] = statusVal;
               foundRows++;
             }
           } else {
+            // Counter dicocokkan dengan nomer batch, bukan No WO.
+            const batchKey = batchCol >= 0 ? normalizeBatchKey(r[batchCol]) : "";
+            if (!batchKey) return;
             const counterVal = counterCol >= 0 ? String(r[counterCol] ?? "").trim() : "";
             if (counterVal) {
-              counterMap[woKey] = counterVal;
+              counterMap[batchKey] = counterVal;
               foundRows++;
             }
           }
@@ -464,13 +481,15 @@ export default function App() {
 
       const updatedState = stateRef.current.map(block => ({
         batches: block.batches.map(bt => {
-          const key = normalizeWO(bt.wo);
-          if (key) {
-            if (activeMenu === 'ISM' && statusMap[key]) {
+          if (activeMenu === 'ISM') {
+            const key = normalizeWO(bt.wo);
+            if (key && statusMap[key]) {
               matched++;
               return { ...bt, status: statusMap[key] };
             }
-            if (activeMenu === 'SHIFT' && counterMap[key]) {
+          } else {
+            const key = normalizeBatchKey(bt.batch);
+            if (key && counterMap[key]) {
               matched++;
               return { ...bt, status: counterMap[key] };
             }
@@ -487,7 +506,7 @@ export default function App() {
 
       stateRef.current = newState;
       setState(newState);
-      setMsg(`File ${file.name} berhasil diunggah: ${foundRows} baris data dibaca, ${matched} No WO cocok terisi (${activeMenu === 'ISM' ? 'Status Report Portal' : 'Counter Infoshift Fillpack'}).`);
+      setMsg(`File ${file.name} berhasil diunggah: ${foundRows} baris data dibaca, ${matched} ${activeMenu === 'ISM' ? 'No WO' : 'nomer batch'} cocok terisi (${activeMenu === 'ISM' ? 'Status Report Portal' : 'Counter Infoshift Fillpack dari Qty Counter/Batch'}).`);
     } catch (err: any) {
       setMsg(`Gagal memproses file: ${err.message}`);
     } finally {
@@ -956,7 +975,7 @@ export default function App() {
               <p className="text-xs text-gray-600 leading-relaxed">
                 {activeMenu === 'ISM' 
                   ? 'Unggah file Report Monitoring untuk mencocokkan Status.'
-                  : 'Unggah file Report Infoshift Fillpack untuk mengisi kolom Counter secara otomatis berdasarkan No WO.'}
+                  : 'Unggah file Report Infoshift Fillpack untuk mengisi kolom Counter dari Qty Counter/Batch sesuai nomer batch.'}
               </p>
             </div>
           </div>
