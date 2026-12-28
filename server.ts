@@ -13,7 +13,7 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 const CSR_SPREADSHEET_ID = "1rgFh6Tnu9M0QZPCorwUBXtnzMz4G5UPj88zFq9d-lIk";
 const CSR_PIVOT_URL = `https://docs.google.com/spreadsheets/d/${CSR_SPREADSHEET_ID}/gviz/tq?tqx=out:csv&gid=465219192`;
-const FORBA_URL = "https://nutrifoodindonesia.sharepoint.com/:x:/r/sites/GRBPlantInformation/_layouts/15/Doc.aspx?sourcedoc=%7B83B49353-B8B7-4F61-BC43-5C7B728F2FF8%7D&file=fOrBa.xlsx&action=default&mobileredirect=true&share=cQpTk7SDt7hhT7xDXHtyjy_4EgUDGxoWLJB2FfJTYqGvEHcSdA";
+const FORBA_URL = process.env.FORBA_SHARE_URL || "https://nutrifoodindonesia.sharepoint.com/:x:/r/sites/GRBPlantInformation/_layouts/15/Doc.aspx?sourcedoc=%7B83B49353-B8B7-4F61-BC43-5C7B728F2FF8%7D&file=fOrBa.xlsx&action=default&mobileredirect=true&share=cQpTk7SDt7hhT7xDXHtyjy_4EgUDGxoWLJB2FfJTYqGvEHcSdA";
 
 function parseCSVRows(text: string): string[][] {
   const rows: string[][] = [];
@@ -154,9 +154,14 @@ app.get('/api/fetch-csr', async (_req, res) => {
 
 // API Endpoint to fetch fOrBa data from SharePoint link with robust fallback/proxy
 app.get('/api/fetch-forba', async (req, res) => {
+  // Link "Anyone with the link" bisa diunduh server tanpa login.
+  // Coba beberapa bentuk URL unduhan dari link sharing yang sama.
+  const sep = FORBA_URL.includes("?") ? "&" : "?";
+  const graphShareId = "u!" + Buffer.from(FORBA_URL).toString("base64url").replace(/=+$/, "");
   const urls = [
-    FORBA_URL + "&download=1",
-    FORBA_URL.replace("/Doc.aspx", "/doc2.aspx") + "&download=1",
+    FORBA_URL + sep + "download=1",
+    FORBA_URL.replace("/Doc.aspx", "/doc2.aspx") + sep + "download=1",
+    `https://graph.microsoft.com/v1.0/shares/${graphShareId}/driveItem/content`,
     FORBA_URL
   ];
 
