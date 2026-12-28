@@ -201,20 +201,23 @@ export const applyCekBaut = <T extends CekBautBatchLike>(
           });
         // Utamakan form di sekitar jendela shift laporan ini.
         const inWindow = best.filter(({ ev }) => ev.t && ev.t >= from && ev.t <= until);
-        const poolForms = (inWindow.length ? inWindow : best).map(({ ev }) =>
-          ev.forms.trim().toLowerCase()
-        );
+        const poolSorted = (inWindow.length ? inWindow : best)
+          .slice()
+          .sort((a, b) => (a.ev.t?.getTime() ?? 0) - (b.ev.t?.getTime() ?? 0));
         // Forms fOrBa asli: "Baut" (awal shift), "Ganti Batch",
         // "Ganti Batch, Roll Sama", "Ganti Roll", "Packing TS".
-        const labels: string[] = [];
-        if (poolForms.some((f) => f === 'baut' || f.includes('awal'))) {
-          labels.push('OK CEK AWAL SHIFT');
+        // Satu batch sering punya form Baut lalu Ganti Batch beberapa menit
+        // kemudian; tampilkan satu label saja dari form relevan paling awal.
+        const firstRelevant = poolSorted.find(({ ev }) => {
+          const f = ev.forms.trim().toLowerCase();
+          return f === 'baut' || f.includes('awal') || f.includes('ganti batch');
+        });
+        if (!firstRelevant) {
+          cekVal = 'OK CEK BAUT';
+        } else {
+          const f = firstRelevant.ev.forms.trim().toLowerCase();
+          cekVal = f.includes('ganti batch') ? 'OK CEK GANTI BATCH' : 'OK CEK AWAL SHIFT';
         }
-        if (poolForms.some((f) => f.includes('ganti batch'))) {
-          labels.push('OK CEK GANTI BATCH');
-        }
-        if (!labels.length) labels.push('OK CEK BAUT');
-        cekVal = labels.join(' + ');
         terisi++;
       } else if (
         opts.shift === '2' &&
