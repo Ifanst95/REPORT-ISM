@@ -227,6 +227,18 @@ export default function App() {
     const from = new Date(win.start.getTime() - 2 * 3600 * 1000);
     let terisi = 0, total = 0;
 
+    const getBatchVariations = (bStr: string, sixLine: boolean) => {
+      const clean = String(bStr || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (sixLine) {
+        const last4 = clean.slice(-4);
+        return [last4, clean];
+      }
+      const ql = qlSuffix(bStr);
+      const convertedQl = ql.startsWith("GQL") ? "FNQL" + ql.slice(3) : ql.replace(/GQL/g, "FNQL");
+      const convertedClean = clean.startsWith("GQL") ? "FNQL" + clean.slice(3) : clean.replace(/GQL/g, "FNQL");
+      return [clean, ql, convertedQl, convertedClean];
+    };
+
     const newState = currentState.map((blockState, i) => {
       const b = BLOCKS[i];
       const isSixLine = /6\s*line/i.test(b.name);
@@ -234,37 +246,27 @@ export default function App() {
       const updatedBatches = blockState.batches.map((bt, idx) => {
         total++;
         const rawBatch = String(bt.batch || "").trim();
-        const batchKey = isSixLine ? rawBatch.slice(-4).toUpperCase() : qlSuffix(bt.batch);
+        if (!rawBatch) {
+          return { ...bt, cek: "" };
+        }
+        const reportBatchVars = getBatchVariations(rawBatch, isSixLine);
 
-        const matchEv = cekEventsList.find(ev => {
+        let matchEv = cekEventsList.find(ev => {
           if (ev.mesin !== b.name) return false;
-          if (ev.t < from || ev.t >= win.end) return false;
           const evBatchRaw = String(ev.batch || "").trim();
-          const evBatchKey = isSixLine ? evBatchRaw.slice(-4).toUpperCase() : qlSuffix(ev.batch);
-          return batchKey && evBatchKey && batchKey === evBatchKey;
+          const evBatchVars = getBatchVariations(evBatchRaw, isSixLine);
+          return reportBatchVars.some(rv => evBatchVars.includes(rv));
         });
 
-        let cekVal = bt.cek;
-        if (bt.batch) {
-          if (shift === "2" && idx === 0 && bt.isCarryOver) {
-            cekVal = "LANJUTAN SHIFT 1";
-            terisi++;
-          } else if (matchEv && matchEv.forms) {
-            const f = String(matchEv.forms).toLowerCase();
-            if (/ganti\s*batch/i.test(f)) {
-              cekVal = "OK CEK GANTI BATCH";
-              terisi++;
-            } else if (/cek\s*baut|baut|awal\s*shift/i.test(f)) {
-              cekVal = "OK CEK AWAL SHIFT";
-              terisi++;
-            } else {
-              cekVal = matchEv.forms;
-              terisi++;
-            }
-          } else {
-            cekVal = idx === 0 ? "OK CEK AWAL SHIFT" : "OK CEK GANTI BATCH";
-            terisi++;
-          }
+        let cekVal = "";
+        if (shift === "2" && idx === 0 && (bt.isCarryOver || /in\s*process|filling/i.test(bt.status))) {
+          cekVal = "LANJUTAN SHIFT 1";
+          terisi++;
+        } else if (matchEv && matchEv.forms) {
+          cekVal = String(matchEv.forms).trim();
+          terisi++;
+        } else {
+          cekVal = "BELUM CEK BAUT";
         }
         return { ...bt, cek: cekVal };
       });
@@ -387,11 +389,22 @@ export default function App() {
           if (typeof t === "number") t = new Date(Math.round((t - 25569) * 86400 * 1000));
           else if (!(t instanceof Date)) t = parseJamPasang(t);
           if (!t || isNaN(t.getTime())) return;
+          let rawB = String(r[4] || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+          let formattedBatch = rawB;
+          const qlPos = rawB.indexOf("QL");
+          if (qlPos >= 0) {
+            formattedBatch = "FN" + rawB.slice(qlPos);
+          } else if (rawB.startsWith("GQL")) {
+            formattedBatch = "FN" + rawB.slice(1);
+          } else if (!rawB.startsWith("FN")) {
+            formattedBatch = "FNQL" + rawB;
+          }
+
           events.push({
             t,
             forms: String(r[1] || ""),
             mesin: mapMesinFOrBa(r[3]),
-            batch: String(r[4] || "")
+            batch: formattedBatch
           });
         });
       });
@@ -413,7 +426,8 @@ export default function App() {
     if (!files || !files.length) return;
     const file = files[0];
     setIsLoading(true);
-    setMsg(`Memproses file ${file.name}...`);
+    const label = activeMenu === 'ISM' ? 'Report Portal (Status)' : 'Report Infoshift Fillpack (Counter)';
+    setMsg(`Memproses file ${file.name} untuk ${label}...`);
 
     try {
       const data = await file.arrayBuffer();
@@ -440,7 +454,7 @@ export default function App() {
           let cIdx = cells.findIndex(
             c => c.includes("qty counter") || c.includes("counter/batch") || c.includes("qty counter/batch") || c.includes("counter") || c.includes("count") || c.includes("hasil") || c.includes("qty")
           );
-          if (w >= 0 && (s >= 0 || cIdx >= 0)) {
+          if (w >= 0 && (activeMenu === 'ISM' ? s >= 0 : cIdx >= 0)) {
             headerIdx = i;
             woCol = w;
             statusCol = s;
@@ -456,34 +470,50 @@ export default function App() {
           statusCol = cells.findIndex(c => c.includes("status") || c.includes("nama"));
           counterCol = cells.findIndex(c => c.includes("counter") || c.includes("count") || c.includes("qty"));
           if (woCol < 0) woCol = 0;
-          if (statusCol < 0) statusCol = 1;
+          if (activeMenu === 'ISM' && statusCol < 0) statusCol = 1;
+          if (activeMenu === 'SHIFT' && counterCol < 0) counterCol = 1;
         }
 
         if (headerIdx < 0) return;
 
         rows.slice(headerIdx + 1).forEach(r => {
           const woKey = normalizeWO(r[woCol]);
-          const statusVal = statusCol >= 0 ? String(r[statusCol] ?? "").trim().replace(/\s+/g, " ") : "";
-          const counterVal = counterCol >= 0 ? String(r[counterCol] ?? "").trim() : "";
-          if (woKey) {
-            if (statusVal) statusMap[woKey] = statusVal;
-            if (counterVal) counterMap[woKey] = counterVal;
-            foundRows++;
+          if (!woKey) return;
+          if (activeMenu === 'ISM') {
+            const statusVal = statusCol >= 0 ? String(r[statusCol] ?? "").trim().replace(/\s+/g, " ") : "";
+            if (statusVal) {
+              statusMap[woKey] = statusVal;
+              foundRows++;
+            }
+          } else {
+            const counterVal = counterCol >= 0 ? String(r[counterCol] ?? "").trim() : "";
+            if (counterVal) {
+              counterMap[woKey] = counterVal;
+              foundRows++;
+            }
           }
         });
       });
 
-      statusMapRef.current = statusMap;
-      counterMapRef.current = counterMap;
       let matched = 0;
+      if (activeMenu === 'ISM') {
+        statusMapRef.current = { ...statusMapRef.current, ...statusMap };
+      } else {
+        counterMapRef.current = { ...counterMapRef.current, ...counterMap };
+      }
+
       const updatedState = stateRef.current.map(block => ({
         batches: block.batches.map(bt => {
           const key = normalizeWO(bt.wo);
           if (key) {
-            const newSt = activeMenu === 'ISM' ? (statusMap[key] || bt.status) : bt.status;
-            const newCount = activeMenu === 'SHIFT' ? (counterMap[key] || bt.status) : bt.status;
-            if (statusMap[key] || counterMap[key]) matched++;
-            return { ...bt, status: activeMenu === 'ISM' ? newSt : newCount };
+            if (activeMenu === 'ISM' && statusMap[key]) {
+              matched++;
+              return { ...bt, status: statusMap[key] };
+            }
+            if (activeMenu === 'SHIFT' && counterMap[key]) {
+              matched++;
+              return { ...bt, status: counterMap[key] };
+            }
           }
           return bt;
         }),
@@ -497,7 +527,7 @@ export default function App() {
 
       stateRef.current = newState;
       setState(newState);
-      setMsg(`File berhasil diunggah: ${foundRows} baris data dibaca, ${matched} No WO cocok terisi.`);
+      setMsg(`File ${file.name} berhasil diunggah: ${foundRows} baris data dibaca, ${matched} No WO cocok terisi (${activeMenu === 'ISM' ? 'Status Report Portal' : 'Counter Infoshift Fillpack'}).`);
     } catch (err: any) {
       setMsg(`Gagal memproses file: ${err.message}`);
     } finally {
@@ -545,7 +575,7 @@ export default function App() {
     if (activeMenu === 'ISM') {
       aoa[4] = ["MESIN", "STATUS MESIN \nON/OFF", "NO WO BY CSR", "NO BATCH", "CEK BAUT AWAL SHIFT ATAU GANTI BATCH", "STATUS REPORT PORTAL"];
     } else {
-      aoa[4] = ["MESIN", "NO WO BY CSR", "NO BATCH", "ITEM", "COUNTER", "TOTAL RUNTIME"];
+      aoa[4] = ["MESIN", "NO WO BY CSR", "NO BATCH", "ITEM", "TOTAL RUNTIME"];
     }
 
     const merges: XLSX.Range[] = [];
@@ -563,25 +593,25 @@ export default function App() {
       }
 
       for (let r = 0; r < rows; r++) {
-        const bt = batches[r] || { wo: "", batch: "", item: "", cek: "", status: "", ket: "", isCarryOver: false };
-        const woDisplay = activeMenu === 'SHIFT' ? getFourDigitWO(bt.wo) : bt.wo;
+        const bt = batches[r];
+        const hasData = bt && (String(bt.wo || "").trim() !== "" || String(bt.batch || "").trim() !== "" || String(bt.status || "").trim() !== "");
+        const woDisplay = hasData ? (activeMenu === 'SHIFT' ? getFourDigitWO(bt.wo) : bt.wo) : "";
         if (activeMenu === 'ISM') {
           aoa[b.start + r - 1] = [
             r === 0 ? b.name : "",
             r === 0 ? st : "",
             woDisplay,
-            bt.batch,
-            bt.cek,
-            bt.status
+            hasData ? bt.batch : "",
+            hasData ? bt.cek : "",
+            hasData ? bt.status : ""
           ];
         } else {
           aoa[b.start + r - 1] = [
             r === 0 ? b.name : "",
             woDisplay,
-            bt.batch,
-            bt.item, // Full Item from CSR
-            bt.status, // Counter
-            calcTotalRuntime(b.name, bt.status) // Total Runtime
+            hasData ? bt.batch : "",
+            hasData ? bt.item : "",
+            hasData ? calcTotalRuntime(b.name, bt.status) : ""
           ];
         }
       }
@@ -597,7 +627,7 @@ export default function App() {
     } else {
       ws["!cols"] = [
         { wch: 24.08 }, { wch: 19.5 }, { wch: 13.86 }, { wch: 35 },
-        { wch: 20 }, { wch: 18 }
+        { wch: 18 }
       ];
     }
 
