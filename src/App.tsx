@@ -25,7 +25,8 @@ interface BatchItem {
   batch: string;
   item: string;
   cek: string; // Used for Item in SHIFT
-  status: string; // Used for Counter in SHIFT
+  status: string; // STATUS REPORT PORTAL (Report ISM)
+  counter: string; // COUNTER dari Qty Counter/Batch (Report SHIFT)
   ket: string;
   isCarryOver: boolean;
 }
@@ -294,7 +295,8 @@ export default function App() {
           batch: x.batch,
           item: x.item,
           cek: activeMenu === 'SHIFT' ? x.item : "",
-          status: (activeMenu === 'ISM' ? statusMapRef.current[normalizeWO(x.wo)] : counterMapRef.current[normalizeBatchKey(x.batch)]) || "",
+          status: statusMapRef.current[normalizeWO(x.wo)] || "",
+          counter: counterMapRef.current[normalizeBatchKey(x.batch)] || "",
           ket: "",
           isCarryOver: x.isCarryOver
         }));
@@ -491,7 +493,7 @@ export default function App() {
             const key = normalizeBatchKey(bt.batch);
             if (key && counterMap[key]) {
               matched++;
-              return { ...bt, status: counterMap[key] };
+              return { ...bt, counter: counterMap[key] };
             }
           }
           return bt;
@@ -532,7 +534,7 @@ export default function App() {
       const copy = [...prev];
       const batches = [...copy[blockIdx].batches];
       while (batches.length <= batchIdx) {
-        batches.push({ wo: "", batch: "", item: "", cek: "", status: "", ket: "", isCarryOver: false });
+        batches.push({ wo: "", batch: "", item: "", cek: "", status: "", counter: "", ket: "", isCarryOver: false });
       }
       batches[batchIdx] = { ...batches[batchIdx], [field]: val };
       copy[blockIdx] = { batches };
@@ -590,7 +592,7 @@ export default function App() {
             woDisplay,
             hasData ? bt.batch : "",
             hasData ? bt.item : "",
-            hasData ? calcTotalRuntime(b.name, bt.status) : ""
+            hasData ? calcTotalRuntime(b.name, bt.counter) : ""
           ];
         }
       }
@@ -872,11 +874,11 @@ export default function App() {
                   const status = b.defaultStatus || (batches.length ? "ON" : "OFF");
 
                   return Array.from({ length: rows }).map((_, r) => {
-                    const bt = batches[r] || { wo: "", batch: "", item: "", cek: "", status: "", ket: "", isCarryOver: false };
+                    const bt = batches[r] || { wo: "", batch: "", item: "", cek: "", status: "", counter: "", ket: "", isCarryOver: false };
                     const hasBatch = Boolean(bt.batch);
                     const woDisplay = activeMenu === 'SHIFT' ? getFourDigitWO(bt.wo) : bt.wo;
                     const cekCls = hasBatch ? (bt.cek ? "bg-[#e2efda]" : "bg-[#fde2e2]") : "";
-                    const stCls = hasBatch ? (bt.status ? "bg-[#e2efda]" : "bg-[#fde2e2]") : "";
+                    const stCls = hasBatch ? ((activeMenu === 'ISM' ? bt.status : bt.counter) ? "bg-[#e2efda]" : "bg-[#fde2e2]") : "";
 
                     return (
                       <tr key={`${i}-${r}`} className="hover:bg-gray-50 transition-colors">
@@ -931,15 +933,15 @@ export default function App() {
                         <td className={`p-1 border border-gray-300 ${stCls}`}>
                           <input 
                             type="text" 
-                            value={bt.status} 
-                            onChange={e => handleEdit(i, r, "status", e.target.value)}
+                            value={activeMenu === 'ISM' ? bt.status : bt.counter} 
+                            onChange={e => handleEdit(i, r, activeMenu === 'ISM' ? "status" : "counter", e.target.value)}
                             placeholder={activeMenu === 'ISM' ? "Status" : "Counter"}
                             className="w-full p-1 text-center bg-transparent outline-none focus:bg-white rounded text-xs"
                           />
                         </td>
                         {activeMenu === 'SHIFT' && (
                           <td className="p-1.5 border border-gray-300 bg-gray-50 text-center text-xs font-medium text-gray-700">
-                            {calcTotalRuntime(b.name, bt.status)}
+                            {calcTotalRuntime(b.name, bt.counter)}
                           </td>
                         )}
                       </tr>
