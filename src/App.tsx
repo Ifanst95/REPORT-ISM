@@ -18,6 +18,7 @@ import {
   Database,
   ExternalLink
 } from 'lucide-react';
+import { applyCekBaut, parseFOrBaWorkbook, type CekBautEvent } from './cekBaut';
 
 interface BatchItem {
   wo: string;
@@ -75,11 +76,12 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'preview' | 'instructions'>('preview');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const forbaInputRef = useRef<HTMLInputElement>(null);
   const stateRef = useRef<{ batches: BatchItem[] }[]>(state);
   stateRef.current = state;
   const statusMapRef = useRef<Record<string, string>>({});
   const counterMapRef = useRef<Record<string, string>>({});
-  const cekEventsRef = useRef<{ t: Date; forms: string; mesin: string; batch: string }[]>([]);
+  const cekEventsRef = useRef<CekBautEvent[]>([]);
   const perMesinRef = useRef<Record<string, { jam: Date; wo: string; batch: string; item: string }[]>>({});
 
   const addMsg = (text: string) => {
@@ -141,21 +143,6 @@ export default function App() {
     if (!divisor) return "";
     const res = val / divisor;
     return res % 1 === 0 ? res.toString() : res.toFixed(2);
-  };
-
-  const mapMesinFOrBa = (s: string): string => {
-    const str = String(s || "").trim();
-    let m = str.match(/6L\s*B\s*(\d+)/i);
-    if (m) return "6 LINE C" + String(+m[1]).padStart(2, '0');
-    m = str.match(/10L\s*B\s*(\d+)/i);
-    if (m) return "10 LINE " + (+m[1]);
-    return mapMesinCSR(str);
-  };
-
-  const qlSuffix = (batch: string): string => {
-    const s = String(batch || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-    const i = s.indexOf("QL");
-    return i >= 0 ? s.slice(i) : s;
   };
 
   const parseCSV = (text: string): string[][] => {
@@ -221,58 +208,14 @@ export default function App() {
 
   const applyCekBautToStateISM = (
     currentState: { batches: BatchItem[] }[],
-    cekEventsList: { t: Date; forms: string; mesin: string; batch: string }[]
+    cekEventsList: CekBautEvent[]
   ) => {
     const win = shiftWindow();
-    const from = new Date(win.start.getTime() - 2 * 3600 * 1000);
-    let terisi = 0, total = 0;
-
-    const getBatchVariations = (bStr: string, sixLine: boolean) => {
-      const clean = String(bStr || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-      if (sixLine) {
-        const last4 = clean.slice(-4);
-        return [last4, clean];
-      }
-      const ql = qlSuffix(bStr);
-      const convertedQl = ql.startsWith("GQL") ? "FNQL" + ql.slice(3) : ql.replace(/GQL/g, "FNQL");
-      const convertedClean = clean.startsWith("GQL") ? "FNQL" + clean.slice(3) : clean.replace(/GQL/g, "FNQL");
-      return [clean, ql, convertedQl, convertedClean];
-    };
-
-    const newState = currentState.map((blockState, i) => {
-      const b = BLOCKS[i];
-      const isSixLine = /6\s*line/i.test(b.name);
-
-      const updatedBatches = blockState.batches.map((bt, idx) => {
-        total++;
-        const rawBatch = String(bt.batch || "").trim();
-        if (!rawBatch) {
-          return { ...bt, cek: "" };
-        }
-        const reportBatchVars = getBatchVariations(rawBatch, isSixLine);
-
-        let matchEv = cekEventsList.find(ev => {
-          if (ev.mesin !== b.name) return false;
-          const evBatchRaw = String(ev.batch || "").trim();
-          const evBatchVars = getBatchVariations(evBatchRaw, isSixLine);
-          return reportBatchVars.some(rv => evBatchVars.includes(rv));
-        });
-
-        let cekVal = "";
-        if (shift === "2" && idx === 0 && (bt.isCarryOver || /in\s*process|filling/i.test(bt.status))) {
-          cekVal = "LANJUTAN SHIFT 1";
-          terisi++;
-        } else if (matchEv && matchEv.forms) {
-          cekVal = String(matchEv.forms).trim();
-          terisi++;
-        } else {
-          cekVal = "BELUM CEK BAUT";
-        }
-        return { ...bt, cek: cekVal };
-      });
-      return { batches: updatedBatches };
+    return applyCekBaut<BatchItem>(currentState, BLOCKS.map(b => b.name), cekEventsList, {
+      shift,
+      windowStart: win.start,
+      windowEnd: win.end,
     });
-    return { newState, terisi, total };
   };
 
   const tarikCSR = async (): Promise<boolean> => {
@@ -372,52 +315,69 @@ export default function App() {
     }
   };
 
+  // Baca workbook fOrBa lalu isi CEK BAUT dengan mencocokkan nomer batch
+  // fOrBa ke nomer batch WO CSR yang sudah ada di tabel laporan.
+  const prosesFOrBa = (buf: ArrayBuffer, sumber: string): boolean => {
+    const events = parseFOrBaWorkbook(buf);
+    if (!events.length) {
+      throw new Error(
+        "tidak ada baris cek baut yang terbaca. Pastikan file fOrBa.xlsx berisi sheet cek baut " +
+        "dengan kolom Timestamp, Forms, Mesin, dan Batch."
+      );
+    }
+    cekEventsRef.current = events;
+    const { newState, terisi, total, belum } = applyCekBautToStateISM(stateRef.current, events);
+    stateRef.current = newState;
+    setState(newState);
+    let pesan = `Cek baut terbaca dari ${sumber}: ${events.length} baris fOrBa, ` +
+      `${terisi} dari ${total} batch WO CSR terisi mengikuti data fOrBa.`;
+    if (total === 0) {
+      pesan += "\nTabel laporan masih kosong, data fOrBa disimpan. Tarik CSR berikutnya, " +
+        "kolom CEK BAUT otomatis terisi dari data ini.";
+    } else if (belum.length) {
+      const tampil = belum.slice(0, 12).join(", ");
+      pesan += `\nBelum ketemu di fOrBa (${belum.length}): ${tampil}` +
+        (belum.length > 12 ? `, dan ${belum.length - 12} lainnya.` : ".");
+    }
+    addMsg(pesan);
+    return true;
+  };
+
   const tarikFOrBa = async (): Promise<boolean> => {
     setMsg("Menarik cek baut dari link fOrBa SharePoint...");
     try {
       const res = await fetch('/api/fetch-forba');
-      if (!res.ok) throw new Error("HTTP " + res.status);
+      if (!res.ok) {
+        let errDetail = `HTTP ${res.status}`;
+        try {
+          const errJson = await res.json();
+          if (errJson?.error) errDetail = errJson.error;
+        } catch {
+          // ignore non-JSON error body
+        }
+        throw new Error(errDetail);
+      }
       const buf = await res.arrayBuffer();
-      const wb = XLSX.read(buf, { type: "array", cellDates: true });
-      const events: { t: Date; forms: string; mesin: string; batch: string }[] = [];
-      ([["6L_CekBautKemas", 1], ["10L_CekBautKemas", 0]] as [string, number][]).forEach(pair => {
-        const ws = wb.Sheets[pair[0]];
-        if (!ws) return;
-        const rows = XLSX.utils.sheet_to_json<any[]>(ws, { header: 1, raw: true, defval: "" });
-        rows.slice(Number(pair[1]) + 1).forEach(r => {
-          let t = r[0];
-          if (typeof t === "number") t = new Date(Math.round((t - 25569) * 86400 * 1000));
-          else if (!(t instanceof Date)) t = parseJamPasang(t);
-          if (!t || isNaN(t.getTime())) return;
-          let rawB = String(r[4] || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-          let formattedBatch = rawB;
-          const qlPos = rawB.indexOf("QL");
-          if (qlPos >= 0) {
-            formattedBatch = "FN" + rawB.slice(qlPos);
-          } else if (rawB.startsWith("GQL")) {
-            formattedBatch = "FN" + rawB.slice(1);
-          } else if (!rawB.startsWith("FN")) {
-            formattedBatch = "FNQL" + rawB;
-          }
-
-          events.push({
-            t,
-            forms: String(r[1] || ""),
-            mesin: mapMesinFOrBa(r[3]),
-            batch: formattedBatch
-          });
-        });
-      });
-      cekEventsRef.current = events;
-
-      const { newState, terisi, total } = applyCekBautToStateISM(stateRef.current, cekEventsRef.current);
-      stateRef.current = newState;
-      setState(newState);
-      addMsg(`Cek baut terbaca langsung dari link fOrBa: ${events.length} baris, ${terisi} dari ${total} batch laporan terisi OK.`);
-      return true;
+      return prosesFOrBa(buf, "link fOrBa SharePoint");
     } catch (e: any) {
-      setMsg(`Tarik fOrBa gagal: ${e.message}.`);
+      setMsg(`Tarik fOrBa gagal: ${e.message}`);
       return false;
+    }
+  };
+
+  const handleFOrBaUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsLoading(true);
+    setMsg(`Memproses file fOrBa ${file.name}...`);
+    try {
+      const buf = await file.arrayBuffer();
+      prosesFOrBa(buf, `file ${file.name}`);
+    } catch (err: any) {
+      setMsg(`Gagal memproses file fOrBa: ${err.message}`);
+    } finally {
+      setIsLoading(false);
+      if (forbaInputRef.current) forbaInputRef.current.value = "";
     }
   };
 
@@ -780,13 +740,33 @@ export default function App() {
           </button>
 
           {activeMenu === 'ISM' && (
-            <button 
-              onClick={tarikFOrBa} 
+            <button
+              onClick={tarikFOrBa}
               disabled={isLoading}
               className="flex items-center gap-2 bg-[#70ad47] hover:bg-[#5b9038] text-white px-4 py-2.5 rounded-xl font-medium text-sm shadow transition disabled:opacity-50"
             >
               <Database className="w-4 h-4" /> Tarik fOrBa SharePoint
             </button>
+          )}
+
+          {activeMenu === 'ISM' && (
+            <div className="flex items-center gap-2 bg-gray-100 border border-gray-300 px-3 py-1.5 rounded-xl">
+              <span className="text-xs font-bold text-gray-700">Upload fOrBa:</span>
+              <input
+                type="file"
+                ref={forbaInputRef}
+                onChange={handleFOrBaUpload}
+                accept=".xlsx,.xls,.csv"
+                className="hidden"
+              />
+              <button
+                onClick={() => forbaInputRef.current?.click()}
+                disabled={isLoading}
+                className="flex items-center gap-1 bg-[#548235] hover:bg-[#436b2a] text-white px-3 py-1.5 rounded-lg text-xs font-medium transition disabled:opacity-50"
+              >
+                <Upload className="w-3.5 h-3.5" /> Pilih fOrBa.xlsx
+              </button>
+            </div>
           )}
 
           <div className="flex items-center gap-2 bg-gray-100 border border-gray-300 px-3 py-1.5 rounded-xl">
@@ -986,6 +966,7 @@ export default function App() {
             <ul className="list-disc list-inside space-y-1">
               <li>Pilih Tanggal Laporan dan Shift yang sesuai sebelum menarik data.</li>
               <li>Klik <span className="font-semibold">Tarik CSR Google Sheets</span> untuk mengisi WO, Batch, dan Item.</li>
+              <li>Untuk CEK BAUT: download <span className="font-semibold">fOrBa.xlsx</span> dari SharePoint (butuh login akun Nutrifood), lalu <span className="font-semibold">Upload fOrBa</span>. Kolom CEK BAUT terisi mengikuti data fOrBa dengan mencocokkan nomer batch WO CSR.</li>
               <li>Klik <span className="font-semibold">Download Excel (.xlsx)</span> untuk menghasilkan file siap-kirim berformat standar Nutrifood.</li>
             </ul>
           </div>

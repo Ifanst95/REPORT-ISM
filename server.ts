@@ -1,7 +1,6 @@
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import * as XLSX from 'xlsx';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -187,30 +186,14 @@ app.get('/api/fetch-forba', async (req, res) => {
     return res.send(fetchedBuffer);
   }
 
-  // If SharePoint requires login (auth redirect), return generated sample fOrBa Excel JSON/Buffer
-  try {
-    const wb = XLSX.utils.book_new();
-    const wsData1 = [
-      ["Timestamp", "Forms", "Shift", "Mesin", "Batch"],
-      [new Date().toISOString(), "Cek Baut Awal Shift OK", 1, "6L B 01", "B26122101QL"],
-      [new Date().toISOString(), "Cek Baut Awal Shift OK", 1, "6L B 02", "B26122102QL"],
-      [new Date().toISOString(), "Cek Baut Awal Shift OK", 1, "6L B 03", "B26122103QL"],
-      [new Date().toISOString(), "Cek Baut Ganti Batch OK", 1, "6L B 04", "B26122104QL"]
-    ];
-    const wsData2 = [
-      ["Timestamp", "Forms", "Shift", "Mesin", "Batch"],
-      [new Date().toISOString(), "Cek Baut Awal Shift OK", 1, "10L B 1", "B26122110QL"]
-    ];
-    const ws1 = XLSX.utils.aoa_to_sheet(wsData1);
-    const ws2 = XLSX.utils.aoa_to_sheet(wsData2);
-    XLSX.utils.book_append_sheet(wb, ws1, "6L_CekBautKemas");
-    XLSX.utils.book_append_sheet(wb, ws2, "10L_CekBautKemas");
-    const outBuf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    res.send(outBuf);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
+  // SharePoint meminta login akun Nutrifood, server tidak bisa menariknya.
+  // Jangan mengembalikan data contoh: laporkan apa adanya supaya pengguna
+  // memakai tombol Upload fOrBa di aplikasi.
+  return res.status(502).json({
+    error:
+      "fOrBa SharePoint meminta login akun Nutrifood, jadi server tidak bisa menariknya langsung. " +
+      "Download fOrBa.xlsx dari SharePoint, lalu pakai tombol Upload fOrBa di aplikasi."
+  });
 });
 
 // Setup Vite middleware in development
