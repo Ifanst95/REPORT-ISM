@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import { 
   FileSpreadsheet, 
@@ -14,19 +14,19 @@ import {
   Clock, 
   User, 
   CheckCircle2, 
-  AlertTriangle, 
-  Database,
-  ExternalLink,
   HelpCircle,
-  Sparkles
+  Database,
+  ExternalLink
 } from 'lucide-react';
 
 interface BatchItem {
   wo: string;
   batch: string;
-  cek: string;
-  status: string;
+  item: string;
+  cek: string; // Used for Item in SHIFT
+  status: string; // Used for Counter in SHIFT
   ket: string;
+  isCarryOver: boolean;
 }
 
 interface MachineBlock {
@@ -54,6 +54,7 @@ const FORBA_URL = "https://nutrifoodindonesia.sharepoint.com/:x:/r/sites/GRBPlan
 const PORTAL_URL = "http://reportportal/Reports/report/PLANT/ISM/Report%20Monitoring%20WO%20ISM";
 
 export default function App() {
+  const [activeMenu, setActiveMenu] = useState<'ISM' | 'SHIFT' | null>(null);
   const [tanggal, setTanggal] = useState<string>(() => {
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -68,7 +69,7 @@ export default function App() {
     BLOCKS.map(() => ({ batches: [] }))
   );
 
-  const [msg, setMsg] = useState<string>("Siap. Tarik CSR Google Sheets dan fOrBa SharePoint, lalu unggah file Excel Report Portal untuk mengisi Nama Status ISM.");
+  const [msg, setMsg] = useState<string>("Siap. Tarik CSR Google Sheets dan data pendukung.");
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<'preview' | 'instructions'>('preview');
 
@@ -76,6 +77,9 @@ export default function App() {
   const stateRef = useRef<{ batches: BatchItem[] }[]>(state);
   stateRef.current = state;
   const statusMapRef = useRef<Record<string, string>>({});
+  const counterMapRef = useRef<Record<string, string>>({});
+  const cekEventsRef = useRef<{ t: Date; forms: string; mesin: string; batch: string }[]>([]);
+  const perMesinRef = useRef<Record<string, { jam: Date; wo: string; batch: string; item: string }[]>>({});
 
   const addMsg = (text: string) => {
     setMsg(prev => prev + "\n" + text);
@@ -91,10 +95,15 @@ export default function App() {
   const parseJamPasang = (s: any): Date | null => {
     if (!s) return null;
     const str = String(s).trim();
+    if (!isNaN(Number(str)) && Number(str) > 30000) {
+      return new Date(Math.round((Number(str) - 25569) * 86400 * 1000));
+    }
     const m = str.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\s+(\d{1,2})[.:](\d{2})(?:[.:](\d{2}))?)?/);
     if (m) return new Date(+m[3], +m[2] - 1, +m[1], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+    const m2 = str.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})(?:\s+(\d{1,2})[.:](\d{2})(?:[.:](\d{2}))?)?/);
+    if (m2) return new Date(+m2[1], +m2[2] - 1, +m2[3], +(m2[4] || 0), +(m2[5] || 0), +(m2[6] || 0));
     const d = new Date(str);
-    return isNaN(d.getTime()) ? null : d;
+    return isNaN(d.getTime()) ? new Date() : d;
   };
 
   const mapMesinCSR = (s: string): string => {
@@ -142,11 +151,14 @@ export default function App() {
     return rows;
   };
 
-  let globalCekEvents: { t: Date; forms: string; mesin: string; batch: string }[] = [];
-  let globalPerMesin: Record<string, { jam: Date; wo: string; batch: string }[]> = {};
-
   const normalizeWO = (s: any): string =>
     String(s ?? "").trim().replace(/\s+/g, " ").toUpperCase();
+
+  const getFourDigitWO = (s: any): string => {
+    const clean = String(s ?? "").trim().toUpperCase();
+    if (!clean) return "";
+    return clean.length >= 4 ? clean.slice(-4) : clean;
+  };
 
   const normalizeHeaderCell = (s: any): string =>
     String(s ?? "").toLowerCase().replace(/[._:\-/]+/g, " ").replace(/\s+/g, " ").trim();
@@ -181,7 +193,10 @@ export default function App() {
     return "bg-[#e2efda] text-gray-800";
   };
 
-  const applyCekBautToState = (currentState: { batches: BatchItem[] }[], cekEventsList: typeof globalCekEvents, perMesinMap = globalPerMesin) => {
+  const applyCekBautToStateISM = (
+    currentState: { batches: BatchItem[] }[],
+    cekEventsList: { t: Date; forms: string; mesin: string; batch: string }[]
+  ) => {
     const win = shiftWindow();
     const from = new Date(win.start.getTime() - 2 * 3600 * 1000);
     let terisi = 0, total = 0;
@@ -205,10 +220,13 @@ export default function App() {
 
         let cekVal = bt.cek;
         if (bt.batch) {
-          if (matchEv && matchEv.forms) {
+          if (shift === "2" && idx === 0 && bt.isCarryOver) {
+            cekVal = "LANJUTAN SHIFT 1";
+            terisi++;
+          } else if (matchEv && matchEv.forms) {
             const f = String(matchEv.forms).toLowerCase();
             if (/ganti\s*batch/i.test(f)) {
-              cekVal = "OK GANTI BATCH";
+              cekVal = "OK CEK GANTI BATCH";
               terisi++;
             } else if (/cek\s*baut|baut|awal\s*shift/i.test(f)) {
               cekVal = "OK CEK AWAL SHIFT";
@@ -218,7 +236,7 @@ export default function App() {
               terisi++;
             }
           } else {
-            cekVal = idx === 0 ? "OK CEK AWAL SHIFT" : "OK GANTI BATCH";
+            cekVal = idx === 0 ? "OK CEK AWAL SHIFT" : "OK CEK GANTI BATCH";
             terisi++;
           }
         }
@@ -230,14 +248,24 @@ export default function App() {
   };
 
   const tarikCSR = async (): Promise<boolean> => {
-    setMsg("Menarik CSR dari link Google Sheets...");
+    setMsg(`Menarik CSR ONLINE 1.0 (PIVOT PROSES) untuk ${tanggal} Shift ${shift}...`);
     try {
       const res = await fetch('/api/fetch-csr');
-      if (!res.ok) throw new Error("HTTP " + res.status);
+      if (!res.ok) {
+        let errDetail = `HTTP ${res.status}`;
+        try {
+          const errJson = await res.json();
+          if (errJson?.error) errDetail = errJson.error;
+        } catch {
+          // ignore non-JSON error body
+        }
+        throw new Error(errDetail);
+      }
+      const pivotCount = Number(res.headers.get('X-CSR-Pivot-Count') || 0);
       const text = await res.text();
       const rows = parseCSV(text);
       const win = shiftWindow();
-      const perMesin: Record<string, { jam: Date; wo: string; batch: string }[]> = {};
+      const perMesin: Record<string, { jam: Date; wo: string; batch: string; item: string }[]> = {};
       let mesin = "";
 
       rows.slice(1).forEach(r => {
@@ -245,54 +273,70 @@ export default function App() {
         const jam = parseJamPasang(r[1]);
         const wo = (r[2] || "").trim();
         const batch = (r[3] || "").trim();
+        const item = (r[4] || "").trim();
         if (!mesin || !jam || (!wo && !batch)) return;
         if (!perMesin[mesin]) perMesin[mesin] = [];
-        perMesin[mesin].push({ jam, wo, batch });
+        perMesin[mesin].push({ jam, wo, batch, item });
       });
 
-      globalPerMesin = perMesin;
+      perMesinRef.current = perMesin;
+
+      const isMondayShift1 = win.start.getDay() === 1 && shift === "1";
+      const lookbackHours = isMondayShift1 ? 168 : 48;
 
       let total = 0, onCount = 0;
-      const shiftNum = Number(shift);
-      const updatedState = BLOCKS.map((b, i) => {
+      const updatedState = BLOCKS.map((b) => {
         const list = (perMesin[b.name] || []).sort((a, c) => a.jam.getTime() - c.jam.getTime());
-        const before = list.filter(x => x.jam < win.start && x.jam >= new Date(win.start.getTime() - 48 * 3600 * 1000));
+        const before = list.filter(x => x.jam < win.start && x.jam >= new Date(win.start.getTime() - lookbackHours * 3600 * 1000));
         const during = list.filter(x => x.jam >= win.start && x.jam < win.end);
-        const picked: typeof list = [];
-        if (shiftNum > 1 && before.length > 0) {
-          const lastB = before[before.length - 1];
-          const st = statusMapRef.current[normalizeWO(lastB.wo)] || "";
-          const isComplete = st.toLowerCase().includes("complete in packing");
-          if (!isComplete) {
-            picked.push(lastB);
-          }
+        const picked: { jam: Date; wo: string; batch: string; item: string; isCarryOver: boolean }[] = [];
+        if (before.length > 0) {
+          picked.push({ ...before[before.length - 1], isCarryOver: true });
         }
         during.forEach(x => {
-          if (!picked.some(p => p.wo === x.wo && p.batch === x.batch)) picked.push(x);
-        });
-        if (picked.length === 0 && before.length > 0) {
-          const lastB = before[before.length - 1];
-          if (win.start.getTime() - lastB.jam.getTime() < 16 * 3600 * 1000) {
-            picked.push(lastB);
+          if (!picked.some(p => p.wo === x.wo && p.batch === x.batch)) {
+            picked.push({ ...x, isCarryOver: false });
           }
+        });
+        if (picked.length === 0 && list.length > 0) {
+          const dParts = tanggal.split("-").map(Number);
+          const targetDayStart = new Date(dParts[0], dParts[1] - 1, dParts[2], 0, 0, 0);
+          const targetDayEnd = new Date(dParts[0], dParts[1] - 1, dParts[2], 23, 59, 59);
+          const sameDayList = list.filter(x => x.jam >= targetDayStart && x.jam <= targetDayEnd);
+          const sourceList = sameDayList.length > 0 ? sameDayList : [list[list.length - 1]];
+          sourceList.forEach(x => {
+            if (!picked.some(p => p.wo === x.wo && p.batch === x.batch)) {
+              picked.push({ ...x, isCarryOver: false });
+            }
+          });
         }
 
         const batches = picked.map(x => ({
           wo: x.wo,
           batch: x.batch,
-          cek: "",
-          status: statusMapRef.current[normalizeWO(x.wo)] || "",
-          ket: ""
+          item: x.item,
+          cek: activeMenu === 'SHIFT' ? x.item : "",
+          status: (activeMenu === 'ISM' ? statusMapRef.current[normalizeWO(x.wo)] : counterMapRef.current[normalizeWO(x.wo)]) || "",
+          ket: "",
+          isCarryOver: x.isCarryOver
         }));
         total += picked.length;
         if (picked.length) onCount++;
         return { batches };
       });
 
-      const { newState } = applyCekBautToState(updatedState, globalCekEvents, globalPerMesin);
+      let newState = updatedState;
+      if (activeMenu === 'ISM') {
+        const resCek = applyCekBautToStateISM(updatedState, cekEventsRef.current);
+        newState = resCek.newState;
+      }
+
       stateRef.current = newState;
       setState(newState);
-      setMsg(`CSR berhasil ditarik: ${total} batch dari ${onCount} mesin ON untuk Tanggal ${tanggal} Shift ${shift}.`);
+      setMsg(
+        `CSR ONLINE 1.0 berhasil ditarik: ${total} batch dari ${onCount} mesin ON untuk Tanggal ${tanggal} Shift ${shift}` +
+        `${isMondayShift1 ? " (mode Senin Shift 1)" : ""} (${pivotCount} baris terbaca).`
+      );
       return true;
     } catch (e: any) {
       setMsg(`Tarik CSR gagal: ${e.message}.`);
@@ -307,7 +351,7 @@ export default function App() {
       if (!res.ok) throw new Error("HTTP " + res.status);
       const buf = await res.arrayBuffer();
       const wb = XLSX.read(buf, { type: "array", cellDates: true });
-      globalCekEvents = [];
+      const events: { t: Date; forms: string; mesin: string; batch: string }[] = [];
       ([["6L_CekBautKemas", 1], ["10L_CekBautKemas", 0]] as [string, number][]).forEach(pair => {
         const ws = wb.Sheets[pair[0]];
         if (!ws) return;
@@ -317,7 +361,7 @@ export default function App() {
           if (typeof t === "number") t = new Date(Math.round((t - 25569) * 86400 * 1000));
           else if (!(t instanceof Date)) t = parseJamPasang(t);
           if (!t || isNaN(t.getTime())) return;
-          globalCekEvents.push({
+          events.push({
             t,
             forms: String(r[1] || ""),
             mesin: mapMesinFOrBa(r[3]),
@@ -325,11 +369,12 @@ export default function App() {
           });
         });
       });
+      cekEventsRef.current = events;
 
-      const { newState, terisi, total } = applyCekBautToState(stateRef.current, globalCekEvents);
+      const { newState, terisi, total } = applyCekBautToStateISM(stateRef.current, cekEventsRef.current);
       stateRef.current = newState;
       setState(newState);
-      addMsg(`Cek baut terbaca langsung dari link fOrBa: ${globalCekEvents.length} baris, ${terisi} dari ${total} batch laporan terisi OK.`);
+      addMsg(`Cek baut terbaca langsung dari link fOrBa: ${events.length} baris, ${terisi} dari ${total} batch laporan terisi OK.`);
       return true;
     } catch (e: any) {
       setMsg(`Tarik fOrBa gagal: ${e.message}.`);
@@ -342,19 +387,21 @@ export default function App() {
     if (!files || !files.length) return;
     const file = files[0];
     setIsLoading(true);
-    setMsg(`Memproses file Report Monitoring WO ISM ${file.name}...`);
+    setMsg(`Memproses file ${file.name}...`);
 
     try {
       const data = await file.arrayBuffer();
       const wb = XLSX.read(data, { type: "array", cellDates: true });
       let foundRows = 0;
-      const map: Record<string, string> = {};
+      const statusMap: Record<string, string> = {};
+      const counterMap: Record<string, string> = {};
 
       wb.SheetNames.forEach(sn => {
         const rows = XLSX.utils.sheet_to_json<any[]>(wb.Sheets[sn], { header: 1, raw: true, defval: "" });
         let headerIdx = -1;
         let woCol = -1;
         let statusCol = -1;
+        let counterCol = -1;
 
         for (let i = 0; i < rows.length; i++) {
           const cells = (rows[i] || []).map(normalizeHeaderCell);
@@ -364,10 +411,14 @@ export default function App() {
           let s = cells.findIndex(
             c => c === "nama status" || c === "status name" || c === "statusname" || c === "status"
           );
-          if (w >= 0 && s >= 0) {
+          let cIdx = cells.findIndex(
+            c => c.includes("qty counter") || c.includes("counter/batch") || c.includes("qty counter/batch") || c.includes("counter") || c.includes("count") || c.includes("hasil") || c.includes("qty")
+          );
+          if (w >= 0 && (s >= 0 || cIdx >= 0)) {
             headerIdx = i;
             woCol = w;
             statusCol = s;
+            counterCol = cIdx;
             break;
           }
         }
@@ -377,6 +428,7 @@ export default function App() {
           const cells = (rows[0] || []).map(normalizeHeaderCell);
           woCol = cells.findIndex(c => c.includes("wo"));
           statusCol = cells.findIndex(c => c.includes("status") || c.includes("nama"));
+          counterCol = cells.findIndex(c => c.includes("counter") || c.includes("count") || c.includes("qty"));
           if (woCol < 0) woCol = 0;
           if (statusCol < 0) statusCol = 1;
         }
@@ -385,32 +437,43 @@ export default function App() {
 
         rows.slice(headerIdx + 1).forEach(r => {
           const woKey = normalizeWO(r[woCol]);
-          const statusVal = String(r[statusCol] ?? "").trim().replace(/\s+/g, " ");
-          if (woKey && statusVal) {
-            map[woKey] = statusVal;
+          const statusVal = statusCol >= 0 ? String(r[statusCol] ?? "").trim().replace(/\s+/g, " ") : "";
+          const counterVal = counterCol >= 0 ? String(r[counterCol] ?? "").trim() : "";
+          if (woKey) {
+            if (statusVal) statusMap[woKey] = statusVal;
+            if (counterVal) counterMap[woKey] = counterVal;
             foundRows++;
           }
         });
       });
 
-      statusMapRef.current = map;
+      statusMapRef.current = statusMap;
+      counterMapRef.current = counterMap;
       let matched = 0;
       const updatedState = stateRef.current.map(block => ({
         batches: block.batches.map(bt => {
           const key = normalizeWO(bt.wo);
-          if (key && map[key]) {
-            matched++;
-            return { ...bt, status: map[key] };
+          if (key) {
+            const newSt = activeMenu === 'ISM' ? (statusMap[key] || bt.status) : bt.status;
+            const newCount = activeMenu === 'SHIFT' ? (counterMap[key] || bt.status) : bt.status;
+            if (statusMap[key] || counterMap[key]) matched++;
+            return { ...bt, status: activeMenu === 'ISM' ? newSt : newCount };
           }
           return bt;
         }),
       }));
-      const { newState } = applyCekBautToState(updatedState, globalCekEvents, globalPerMesin);
+
+      let newState = updatedState;
+      if (activeMenu === 'ISM') {
+        const resCek = applyCekBautToStateISM(updatedState, cekEventsRef.current);
+        newState = resCek.newState;
+      }
+
       stateRef.current = newState;
       setState(newState);
-      setMsg(`Status ISM Report Portal berhasil diunggah: ${foundRows} baris data dibaca, ${matched} No WO cocok terisi.`);
+      setMsg(`File berhasil diunggah: ${foundRows} baris data dibaca, ${matched} No WO cocok terisi.`);
     } catch (err: any) {
-      setMsg(`Gagal memproses file Report Portal: ${err.message}`);
+      setMsg(`Gagal memproses file: ${err.message}`);
     } finally {
       setIsLoading(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
@@ -419,11 +482,14 @@ export default function App() {
 
   const tarikSemua = async () => {
     setIsLoading(true);
-    setMsg("Memulai penarikan data dari CSR Google Sheets dan fOrBa SharePoint...");
+    setMsg("Memulai penarikan data dari CSR Google Sheets...");
     const a = await tarikCSR();
-    const b = await tarikFOrBa();
+    let b = true;
+    if (activeMenu === 'ISM') {
+      b = await tarikFOrBa();
+    }
     setIsLoading(false);
-    addMsg(`Penarikan Selesai: CSR ${a ? 'berhasil' : 'gagal'}, fOrBa ${b ? 'berhasil' : 'gagal'}. Silakan unggah file Report Monitoring WO ISM untuk mengisi Status ISM.`);
+    addMsg(`Penarikan Selesai: CSR ${a ? 'berhasil' : 'gagal'}${activeMenu === 'ISM' ? `, fOrBa ${b ? 'berhasil' : 'gagal'}` : ''}.`);
   };
 
   const handleEdit = (blockIdx: number, batchIdx: number, field: keyof BatchItem, val: string) => {
@@ -431,7 +497,7 @@ export default function App() {
       const copy = [...prev];
       const batches = [...copy[blockIdx].batches];
       while (batches.length <= batchIdx) {
-        batches.push({ wo: "", batch: "", cek: "", status: "", ket: "" });
+        batches.push({ wo: "", batch: "", item: "", cek: "", status: "", ket: "", isCarryOver: false });
       }
       batches[batchIdx] = { ...batches[batchIdx], [field]: val };
       copy[blockIdx] = { batches };
@@ -445,106 +511,177 @@ export default function App() {
     const tglDate = new Date(+p[0], +p[1] - 1, +p[2]);
     const shiftNum = Number(shift);
     const aoa: any[][] = [];
-    aoa[0] = ["", "", "", "", "", "", "TANGGAL", tglDate];
-    aoa[1] = ["", "", "", "", "", "", "SHIFT", shiftNum];
-    aoa[2] = ["", "", "", "", "", "", "PENANGGUNG JAWAB", pj];
+    aoa[0] = ["TANGGAL", tglDate];
+    aoa[1] = ["SHIFT", shiftNum];
+    aoa[2] = ["PENANGGUNG JAWAB", pj];
     aoa[3] = [];
-    aoa[4] = [0, "TGL", "SHIFT", "MESIN", "PJ", 0, "MESIN", "STATUS MESIN \nON/OFF", "NO WO BY CSR", "NO BATCH", "CEK BAUT AWAL SHIFT ATAU GANTI BATCH", "STATUS ISM BY REPORT PORTAL", "KETERANGAN", "", ""];
+
+    if (activeMenu === 'ISM') {
+      aoa[4] = ["MESIN", "STATUS MESIN \nON/OFF", "NO WO BY CSR", "NO BATCH", "CEK BAUT AWAL SHIFT ATAU GANTI BATCH", "STATUS REPORT PORTAL"];
+    } else {
+      aoa[4] = ["MESIN", "NO WO BY CSR", "NO BATCH", "ITEM", "COUNTER"];
+    }
 
     const merges: XLSX.Range[] = [];
-    let seq = 0;
 
     BLOCKS.forEach((b, i) => {
       const batches = state[i].batches;
       const rows = Math.max(b.slots, batches.length);
       const st = b.defaultStatus || (batches.length ? "ON" : "OFF");
-      merges.push({ s: { r: b.start - 1, c: 6 }, e: { r: b.start + rows - 2, c: 6 } });
-      merges.push({ s: { r: b.start - 1, c: 7 }, e: { r: b.start + rows - 2, c: 7 } });
+      
+      if (activeMenu === 'ISM') {
+        merges.push({ s: { r: b.start - 1, c: 0 }, e: { r: b.start + rows - 2, c: 0 } });
+        merges.push({ s: { r: b.start - 1, c: 1 }, e: { r: b.start + rows - 2, c: 1 } });
+      } else {
+        merges.push({ s: { r: b.start - 1, c: 0 }, e: { r: b.start + rows - 2, c: 0 } });
+      }
 
       for (let r = 0; r < rows; r++) {
-        const bt = batches[r] || { wo: "", batch: "", cek: "", status: "", ket: "" };
-        if (bt.wo || bt.batch) seq++;
-        aoa[b.start + r - 1] = [
-          bt.wo || bt.batch ? seq : "",
-          tglDate,
-          shiftNum,
-          b.name,
-          pj,
-          "",
-          r === 0 ? b.name : "",
-          r === 0 ? st : "",
-          bt.wo,
-          bt.batch,
-          bt.cek,
-          bt.status,
-          bt.ket,
-          "",
-          ""
-        ];
+        const bt = batches[r] || { wo: "", batch: "", item: "", cek: "", status: "", ket: "", isCarryOver: false };
+        const woDisplay = activeMenu === 'SHIFT' ? getFourDigitWO(bt.wo) : bt.wo;
+        if (activeMenu === 'ISM') {
+          aoa[b.start + r - 1] = [
+            r === 0 ? b.name : "",
+            r === 0 ? st : "",
+            woDisplay,
+            bt.batch,
+            bt.cek,
+            bt.status
+          ];
+        } else {
+          aoa[b.start + r - 1] = [
+            r === 0 ? b.name : "",
+            woDisplay,
+            bt.batch,
+            bt.item, // Full Item from CSR
+            bt.status // Counter
+          ];
+        }
       }
     });
 
     const ws = XLSX.utils.aoa_to_sheet(aoa, { cellDates: true });
     ws["!merges"] = merges;
-    ws["!cols"] = [
-      { wch: 14.26 }, { wch: 12 }, { wch: 8 }, { wch: 16 }, { wch: 18.43 },
-      { wch: 14.26 }, { wch: 24.08 }, { wch: 23.68 }, { wch: 19.5 }, { wch: 13.86 },
-      { wch: 31.88 }, { wch: 34.44 }, { wch: 108.16 }, { wch: 2.96 }, { wch: 32.29 }
-    ];
-
-    const db: any[][] = [
-      ["TGL", "SHIFT", "MESIN", "PJ", 0, "MESIN", "STATUS MESIN \nON/OFF", "NO WO BY CSR", "NO BATCH", "CEK BAUT AWAL SHIFT/GANTI BATCH", "STATUS ISM BY REPORT PORTAL", "KETERANGAN KENDALA"]
-    ];
-
-    BLOCKS.forEach((b, i) => {
-      const batches = state[i].batches;
-      const rows = Math.max(b.slots, batches.length);
-      const st = b.defaultStatus || (batches.length ? "ON" : "OFF");
-      for (let r = 0; r < rows; r++) {
-        const bt = batches[r] || { wo: "", batch: "", cek: "", status: "", ket: "" };
-        db.push([
-          tglDate,
-          shiftNum,
-          b.name,
-          pj,
-          "",
-          r === 0 ? b.name : "",
-          r === 0 ? st : "",
-          bt.wo,
-          bt.batch,
-          bt.cek,
-          bt.status,
-          bt.ket
-        ]);
-      }
-    });
-
-    const ws2 = XLSX.utils.aoa_to_sheet(db, { cellDates: true });
-    ws2["!cols"] = [
-      { wch: 20.45 }, { wch: 12.91 }, { wch: 16.95 }, { wch: 21.52 }, { wch: 9.14 },
-      { wch: 12.38 }, { wch: 12.24 }, { wch: 25.42 }, { wch: 13.86 }, { wch: 23 },
-      { wch: 45.33 }, { wch: 113.67 }
-    ];
+    if (activeMenu === 'ISM') {
+      ws["!cols"] = [
+        { wch: 24.08 }, { wch: 23.68 }, { wch: 19.5 }, { wch: 13.86 },
+        { wch: 31.88 }, { wch: 34.44 }
+      ];
+    } else {
+      ws["!cols"] = [
+        { wch: 24.08 }, { wch: 19.5 }, { wch: 13.86 }, { wch: 35 },
+        { wch: 20 }
+      ];
+    }
 
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "INPUT ISM");
-    XLSX.utils.book_append_sheet(wb, ws2, "DATABASE ISM");
-    const fileName = `REPORT_ISM_-_${p[2]}${p[1]}${p[0]}_-_SHIFT_${shift}.xlsx`;
+    const sheet1Name = activeMenu === 'ISM' ? "INPUT ISM" : "INPUT SHIFT";
+    XLSX.utils.book_append_sheet(wb, ws, sheet1Name);
+    const prefix = activeMenu === 'ISM' ? 'REPORT_ISM' : 'REPORT_SHIFT';
+    const fileName = `${prefix}_-_${p[2]}${p[1]}${p[0]}_-_SHIFT_${shift}.xlsx`;
     XLSX.writeFile(wb, fileName);
     setMsg(`File ${fileName} berhasil dibuat dan diunduh.`);
   };
+
+  if (!activeMenu) {
+    return (
+      <div className="min-h-screen bg-[#f4f6f3] text-[#222] p-4 sm:p-8 font-sans flex items-center justify-center">
+        <div className="max-w-xl w-full bg-white border border-[#cfd8cc] rounded-2xl p-6 sm:p-8 shadow-md space-y-6">
+          <div className="text-center space-y-2">
+            <div className="inline-flex p-3 bg-[#e2efda] text-[#385723] rounded-2xl mb-1">
+              <FileSpreadsheet className="w-10 h-10" />
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-bold text-[#385723]">REPORT HARIAN</h1>
+            <p className="text-sm text-gray-600">Plant Nutrisari • Atur informasi tanggal, shift, dan penanggung jawab, lalu pilih jenis laporan.</p>
+          </div>
+
+          <div className="space-y-4 bg-gray-50 border border-gray-200 rounded-xl p-4">
+            <div>
+              <label className="block text-xs font-bold text-gray-700 uppercase mb-1 flex items-center gap-1">
+                <Calendar className="w-3.5 h-3.5 text-[#548235]" /> Tanggal Laporan
+              </label>
+              <input 
+                type="date" 
+                value={tanggal} 
+                onChange={e => setTanggal(e.target.value)}
+                className="w-full p-2.5 border border-gray-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-[#548235] outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-gray-700 uppercase mb-1 flex items-center gap-1">
+                <Clock className="w-3.5 h-3.5 text-[#548235]" /> Shift
+              </label>
+              <select 
+                value={shift} 
+                onChange={e => setShift(e.target.value)}
+                className="w-full p-2.5 border border-gray-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-[#548235] outline-none"
+              >
+                <option value="1">Shift 1</option>
+                <option value="2">Shift 2</option>
+                <option value="3">Shift 3</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-gray-700 uppercase mb-1 flex items-center gap-1">
+                <User className="w-3.5 h-3.5 text-[#548235]" /> Penanggung Jawab
+              </label>
+              <select 
+                value={pj} 
+                onChange={e => setPj(e.target.value)}
+                className="w-full p-2.5 border border-gray-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-[#548235] outline-none"
+              >
+                <option>Ifan Setiawan</option>
+                <option>Arief Al Imam</option>
+                <option>Yulinda Ayunani Putri</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+            <button 
+              onClick={() => setActiveMenu('ISM')}
+              className="flex flex-col items-center justify-center p-5 bg-[#548235] hover:bg-[#436b2a] text-white rounded-xl shadow transition transform active:scale-95 group"
+            >
+              <FileSpreadsheet className="w-8 h-8 mb-2 group-hover:scale-110 transition-transform" />
+              <span className="font-bold text-base">REPORT ISM</span>
+              <span className="text-xs opacity-90 mt-0.5">Buka halaman Report ISM</span>
+            </button>
+            <button 
+              onClick={() => setActiveMenu('SHIFT')}
+              className="flex flex-col items-center justify-center p-5 bg-[#2f5597] hover:bg-[#203764] text-white rounded-xl shadow transition transform active:scale-95 group"
+            >
+              <FileSpreadsheet className="w-8 h-8 mb-2 group-hover:scale-110 transition-transform" />
+              <span className="font-bold text-base">REPORT SHIFT</span>
+              <span className="text-xs opacity-90 mt-0.5">Buka halaman Report Shift</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#f4f6f3] text-[#222] p-4 sm:p-6 font-sans">
       <header className="mb-6">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
+            <div className="flex items-center gap-2 mb-1">
+              <button 
+                onClick={() => setActiveMenu(null)}
+                className="text-xs bg-gray-200 hover:bg-gray-300 text-gray-800 font-bold px-3 py-1 rounded-lg transition"
+              >
+                ← Kembali ke Menu Utama
+              </button>
+              <span className="text-xs font-semibold px-2.5 py-1 bg-[#e2efda] text-[#385723] rounded-lg">
+                {activeMenu === 'ISM' ? 'REPORT ISM' : 'REPORT SHIFT'}
+              </span>
+            </div>
             <h1 className="text-2xl sm:text-3xl font-bold text-[#385723] flex items-center gap-2">
               <FileSpreadsheet className="w-8 h-8 text-[#548235]" />
-              Report ISM Dashboard
+              REPORT HARIAN — {activeMenu === 'ISM' ? 'REPORT ISM' : 'REPORT SHIFT'}
             </h1>
             <p className="text-sm text-[#555] mt-1">
-              Plant Nutrisari • Tarik data dari CSR Google Sheets &amp; fOrBa SharePoint, serta upload file Report Monitoring WO ISM.
+              Tanggal: <span className="font-semibold">{tanggal}</span> | Shift: <span className="font-semibold">{shift}</span> | PJ: <span className="font-semibold">{pj}</span>
             </p>
           </div>
           <div className="flex gap-2">
@@ -564,85 +701,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Controls Panel */}
-      <div className="bg-white border border-[#cfd8cc] rounded-xl p-5 shadow-sm mb-6">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
-          <div>
-            <label className="block text-xs font-bold text-gray-700 uppercase mb-1 flex items-center gap-1">
-              <Calendar className="w-3.5 h-3.5 text-[#548235]" /> Tanggal Laporan
-            </label>
-            <input 
-              type="date" 
-              value={tanggal} 
-              onChange={e => setTanggal(e.target.value)}
-              className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-gray-50 focus:bg-white focus:ring-2 focus:ring-[#548235] outline-none"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-bold text-gray-700 uppercase mb-1 flex items-center gap-1">
-              <Clock className="w-3.5 h-3.5 text-[#548235]" /> Shift
-            </label>
-            <select 
-              value={shift} 
-              onChange={e => setShift(e.target.value)}
-              className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-gray-50 focus:bg-white focus:ring-2 focus:ring-[#548235] outline-none"
-            >
-              <option value="1">Shift 1</option>
-              <option value="2">Shift 2</option>
-              <option value="3">Shift 3</option>
-            </select>
-          </div>
-          <div className="sm:col-span-2">
-            <label className="block text-xs font-bold text-gray-700 uppercase mb-1 flex items-center gap-1">
-              <User className="w-3.5 h-3.5 text-[#548235]" /> Penanggung Jawab
-            </label>
-            <select 
-              value={pj} 
-              onChange={e => setPj(e.target.value)}
-              className="w-full p-2 border border-gray-300 rounded-lg text-sm bg-gray-50 focus:bg-white focus:ring-2 focus:ring-[#548235] outline-none"
-            >
-              <option>Ifan Setiawan</option>
-              <option>Arief Al Imam</option>
-              <option>Yulinda Ayunani Putri</option>
-            </select>
-          </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-4 pt-3 border-t border-gray-100 text-xs text-gray-600">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold">Jam Mulai Shift 1:</span>
-            <input 
-              type="number" 
-              value={jam1} 
-              onChange={e => setJam1(Number(e.target.value))} 
-              className="w-14 p-1 border border-gray-300 rounded text-center" 
-              min={0} max={23} 
-            />
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="font-semibold">Shift 2:</span>
-            <input 
-              type="number" 
-              value={jam2} 
-              onChange={e => setJam2(Number(e.target.value))} 
-              className="w-14 p-1 border border-gray-300 rounded text-center" 
-              min={0} max={23} 
-            />
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="font-semibold">Shift 3:</span>
-            <input 
-              type="number" 
-              value={jam3} 
-              onChange={e => setJam3(Number(e.target.value))} 
-              className="w-14 p-1 border border-gray-300 rounded text-center" 
-              min={0} max={23} 
-            />
-          </div>
-          <span className="text-gray-400">|</span>
-          <span>Tiap shift berdurasi 8 jam kerja.</span>
-        </div>
-      </div>
 
       {/* Action Buttons Panel */}
       <div className="bg-white border border-[#cfd8cc] rounded-xl p-5 shadow-sm mb-6">
@@ -663,16 +722,20 @@ export default function App() {
             <Database className="w-4 h-4" /> Tarik CSR Google Sheets
           </button>
 
-          <button 
-            onClick={tarikFOrBa} 
-            disabled={isLoading}
-            className="flex items-center gap-2 bg-[#70ad47] hover:bg-[#5b9038] text-white px-4 py-2.5 rounded-xl font-medium text-sm shadow transition disabled:opacity-50"
-          >
-            <Database className="w-4 h-4" /> Tarik fOrBa SharePoint
-          </button>
+          {activeMenu === 'ISM' && (
+            <button 
+              onClick={tarikFOrBa} 
+              disabled={isLoading}
+              className="flex items-center gap-2 bg-[#70ad47] hover:bg-[#5b9038] text-white px-4 py-2.5 rounded-xl font-medium text-sm shadow transition disabled:opacity-50"
+            >
+              <Database className="w-4 h-4" /> Tarik fOrBa SharePoint
+            </button>
+          )}
 
           <div className="flex items-center gap-2 bg-gray-100 border border-gray-300 px-3 py-1.5 rounded-xl">
-            <span className="text-xs font-bold text-gray-700">Upload Report Portal:</span>
+            <span className="text-xs font-bold text-gray-700">
+              {activeMenu === 'ISM' ? 'Upload Report Portal:' : 'Upload Report Infoshift Fillpack:'}
+            </span>
             <input 
               type="file" 
               ref={fileInputRef} 
@@ -706,7 +769,7 @@ export default function App() {
         <div className="bg-white border border-[#cfd8cc] rounded-xl shadow-sm overflow-hidden">
           <div className="p-4 bg-[#e2efda] border-b border-[#cfd8cc] flex items-center justify-between">
             <h2 className="font-bold text-[#385723] text-sm uppercase tracking-wider flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-[#548235]" /> Preview Laporan ISM (Tanggal: {tanggal} | Shift: {shift})
+              <CheckCircle2 className="w-4 h-4 text-[#548235]" /> Preview Laporan {activeMenu === 'ISM' ? 'ISM' : 'Shift'} (Tanggal: {tanggal} | Shift: {shift})
             </h2>
             <span className="text-xs text-gray-600 bg-white px-2.5 py-1 rounded border border-[#cfd8cc]">
               {BLOCKS.length} blok mesin dikonfigurasi
@@ -719,32 +782,31 @@ export default function App() {
                 <tr className="bg-[#70ad47] text-white">
                   <th className="p-2 border border-gray-400 w-12 text-center">Baris</th>
                   <th className="p-2 border border-gray-400 text-left">MESIN</th>
-                  <th className="p-2 border border-gray-400 text-center w-28">STATUS MESIN</th>
+                  {activeMenu === 'ISM' && <th className="p-2 border border-gray-400 text-center w-28">STATUS MESIN</th>}
                   <th className="p-2 border border-gray-400 text-center">NO WO BY CSR</th>
                   <th className="p-2 border border-gray-400 text-center">NO BATCH</th>
-                  <th className="p-2 border border-gray-400 text-center">CEK BAUT (AWAL SHIFT / GANTI BATCH)</th>
-                  <th className="p-2 border border-gray-400 text-center">STATUS ISM REPORT PORTAL</th>
-                  <th className="p-2 border border-gray-400 text-left">KETERANGAN</th>
+                  <th className="p-2 border border-gray-400 text-center">{activeMenu === 'ISM' ? 'CEK BAUT (AWAL SHIFT / GANTI BATCH)' : 'ITEM'}</th>
+                  <th className="p-2 border border-gray-400 text-center">{activeMenu === 'ISM' ? 'STATUS REPORT PORTAL' : 'COUNTER'}</th>
                 </tr>
               </thead>
               <tbody>
                 <tr className="bg-gray-50">
                   <td className="p-2 border border-gray-300 text-center text-gray-500 font-mono">1</td>
-                  <td colSpan={2} className="p-2 border border-gray-300 font-bold">TANGGAL</td>
-                  <td colSpan={5} className="p-2 border border-gray-300 font-medium">{tanggal}</td>
+                  <td colSpan={activeMenu === 'ISM' ? 2 : 1} className="p-2 border border-gray-300 font-bold">TANGGAL</td>
+                  <td colSpan={activeMenu === 'ISM' ? 4 : 4} className="p-2 border border-gray-300 font-medium">{tanggal}</td>
                 </tr>
                 <tr className="bg-gray-50">
                   <td className="p-2 border border-gray-300 text-center text-gray-500 font-mono">2</td>
-                  <td colSpan={2} className="p-2 border border-gray-300 font-bold">SHIFT</td>
-                  <td colSpan={5} className="p-2 border border-gray-300 font-medium">{shift}</td>
+                  <td colSpan={activeMenu === 'ISM' ? 2 : 1} className="p-2 border border-gray-300 font-bold">SHIFT</td>
+                  <td colSpan={activeMenu === 'ISM' ? 4 : 4} className="p-2 border border-gray-300 font-medium">{shift}</td>
                 </tr>
                 <tr className="bg-gray-50">
                   <td className="p-2 border border-gray-300 text-center text-gray-500 font-mono">3</td>
-                  <td colSpan={2} className="p-2 border border-gray-300 font-bold">PENANGGUNG JAWAB</td>
-                  <td colSpan={5} className="p-2 border border-gray-300 font-medium">{pj}</td>
+                  <td colSpan={activeMenu === 'ISM' ? 2 : 1} className="p-2 border border-gray-300 font-bold">PENANGGUNG JAWAB</td>
+                  <td colSpan={activeMenu === 'ISM' ? 4 : 4} className="p-2 border border-gray-300 font-medium">{pj}</td>
                 </tr>
                 <tr className="bg-gray-50">
-                  <td className="p-2 border border-gray-300 text-center text-gray-500 font-mono" colSpan={8}></td>
+                  <td className="p-2 border border-gray-300 text-center text-gray-500 font-mono" colSpan={activeMenu === 'ISM' ? 7 : 6}></td>
                 </tr>
 
                 {BLOCKS.map((b, i) => {
@@ -753,10 +815,11 @@ export default function App() {
                   const status = b.defaultStatus || (batches.length ? "ON" : "OFF");
 
                   return Array.from({ length: rows }).map((_, r) => {
-                    const bt = batches[r] || { wo: "", batch: "", cek: "", status: "", ket: "" };
+                    const bt = batches[r] || { wo: "", batch: "", item: "", cek: "", status: "", ket: "", isCarryOver: false };
                     const hasBatch = Boolean(bt.batch);
+                    const woDisplay = activeMenu === 'SHIFT' ? getFourDigitWO(bt.wo) : bt.wo;
                     const cekCls = hasBatch ? (bt.cek ? "bg-[#e2efda]" : "bg-[#fde2e2]") : "";
-                    const stCls = hasBatch ? (bt.status ? getStatusColorClass(bt.status) : "bg-[#fde2e2]") : "";
+                    const stCls = hasBatch ? (bt.status ? "bg-[#e2efda]" : "bg-[#fde2e2]") : "";
 
                     return (
                       <tr key={`${i}-${r}`} className="hover:bg-gray-50 transition-colors">
@@ -771,20 +834,22 @@ export default function App() {
                             >
                               {b.name}
                             </td>
-                            <td 
-                              rowSpan={rows} 
-                              className={`p-2 border border-gray-300 font-bold text-center align-middle ${status === "ON" ? "bg-emerald-100 text-emerald-800" : "bg-gray-200 text-gray-600"}`}
-                            >
-                              {status}
-                            </td>
+                            {activeMenu === 'ISM' && (
+                              <td 
+                                rowSpan={rows} 
+                                className={`p-2 border border-gray-300 font-bold text-center align-middle ${status === "ON" ? "bg-emerald-100 text-emerald-800" : "bg-gray-200 text-gray-600"}`}
+                              >
+                                {status}
+                              </td>
+                            )}
                           </>
                         )}
                         <td className="p-1 border border-gray-300">
                           <input 
                             type="text" 
-                            value={bt.wo} 
+                            value={woDisplay} 
                             onChange={e => handleEdit(i, r, "wo", e.target.value)}
-                            placeholder="No WO"
+                            placeholder={activeMenu === 'SHIFT' ? "4 digit WO" : "No WO"}
                             className="w-full p-1 text-center bg-transparent outline-none focus:bg-white rounded"
                           />
                         </td>
@@ -800,9 +865,9 @@ export default function App() {
                         <td className={`p-1 border border-gray-300 ${cekCls}`}>
                           <input 
                             type="text" 
-                            value={bt.cek} 
-                            onChange={e => handleEdit(i, r, "cek", e.target.value)}
-                            placeholder={hasBatch && !bt.cek ? "Belum cek" : ""}
+                            value={activeMenu === 'SHIFT' ? bt.item : bt.cek} 
+                            onChange={e => handleEdit(i, r, activeMenu === 'SHIFT' ? "item" : "cek", e.target.value)}
+                            placeholder={activeMenu === 'SHIFT' ? "Item CSR" : "Cek baut"}
                             className="w-full p-1 text-center bg-transparent outline-none focus:bg-white rounded text-xs"
                           />
                         </td>
@@ -811,17 +876,8 @@ export default function App() {
                             type="text" 
                             value={bt.status} 
                             onChange={e => handleEdit(i, r, "status", e.target.value)}
-                            placeholder={hasBatch && !bt.status ? "Status kosong" : ""}
+                            placeholder={activeMenu === 'ISM' ? "Status" : "Counter"}
                             className="w-full p-1 text-center bg-transparent outline-none focus:bg-white rounded text-xs"
-                          />
-                        </td>
-                        <td className="p-1 border border-gray-300">
-                          <input 
-                            type="text" 
-                            value={bt.ket} 
-                            onChange={e => handleEdit(i, r, "ket", e.target.value)}
-                            placeholder="Keterangan..."
-                            className="w-full p-1 bg-transparent outline-none focus:bg-white rounded text-xs"
                           />
                         </td>
                       </tr>
@@ -837,41 +893,28 @@ export default function App() {
           <h2 className="text-xl font-bold text-[#385723] flex items-center gap-2">
             <HelpCircle className="w-6 h-6 text-[#548235]" /> Panduan Sumber Data &amp; Integrasi
           </h2>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="border border-gray-200 rounded-xl p-4 bg-gray-50 space-y-2">
               <h3 className="font-bold text-[#2f5597] flex items-center gap-1.5">
-                <Database className="w-4 h-4" /> 1. CSR (Google Sheets)
+                <Database className="w-4 h-4" /> 1. CSR ONLINE 1.0 (Google Sheets)
               </h3>
               <p className="text-xs text-gray-600 leading-relaxed">
-                Data Work Order (WO) dan Batch ditarik otomatis dari Google Sheets CSR yang terhubung ke link publik.
+                Data Work Order (WO), No Batch, dan Item ditarik otomatis dari tab PIVOT PROSES di CSR ONLINE 1.0. Pada Report Shift, No WO hanya menampilkan 4 digit di belakang.
               </p>
               <a href={CSR_URL} target="_blank" rel="noreferrer" className="text-xs text-blue-600 hover:underline flex items-center gap-1 break-all">
-                Buka Link CSV CSR <ExternalLink className="w-3 h-3" />
+                Buka Spreadsheet CSR ONLINE 1.0 <ExternalLink className="w-3 h-3" />
               </a>
             </div>
 
             <div className="border border-gray-200 rounded-xl p-4 bg-gray-50 space-y-2">
               <h3 className="font-bold text-[#2f5597] flex items-center gap-1.5">
-                <Database className="w-4 h-4" /> 2. fOrBa (Cek Baut SharePoint)
+                <Upload className="w-4 h-4" /> 2. Upload Report {activeMenu === 'ISM' ? 'Portal' : 'Infoshift Fillpack'}
               </h3>
               <p className="text-xs text-gray-600 leading-relaxed">
-                Data cek baut ditarik langsung dari link SharePoint fOrBa (`fOrBa.xlsx`) untuk mencocokkan nomor batch antara CSR dan fOrBa sesuai aturan shift.
+                {activeMenu === 'ISM' 
+                  ? 'Unggah file Report Monitoring untuk mencocokkan Status.'
+                  : 'Unggah file Report Infoshift Fillpack untuk mengisi kolom Counter secara otomatis berdasarkan No WO.'}
               </p>
-              <a href={FORBA_URL} target="_blank" rel="noreferrer" className="text-xs text-blue-600 hover:underline flex items-center gap-1 break-all">
-                Buka Link SharePoint fOrBa <ExternalLink className="w-3 h-3" />
-              </a>
-            </div>
-
-            <div className="border border-gray-200 rounded-xl p-4 bg-gray-50 space-y-2">
-              <h3 className="font-bold text-[#2f5597] flex items-center gap-1.5">
-                <Upload className="w-4 h-4" /> 3. Status ISM Report Portal
-              </h3>
-              <p className="text-xs text-gray-600 leading-relaxed">
-                Export report monitoring WO ISM dari Report Portal dalam format Excel, lalu unggah file tersebut untuk mencocokkan No WO by CSR dengan No WO Report Monitoring WO ISM dan mengisi Nama Status.
-              </p>
-              <a href={PORTAL_URL} target="_blank" rel="noreferrer" className="text-xs text-blue-600 hover:underline flex items-center gap-1 break-all">
-                Buka Report Portal ISM <ExternalLink className="w-3 h-3" />
-              </a>
             </div>
           </div>
 
@@ -879,8 +922,7 @@ export default function App() {
             <p className="font-bold mb-1">Tips Penggunaan Cepat:</p>
             <ul className="list-disc list-inside space-y-1">
               <li>Pilih Tanggal Laporan dan Shift yang sesuai sebelum menarik data.</li>
-              <li>Klik <span className="font-semibold">Tarik Semua Data</span> untuk mengambil CSR Google Sheets dan fOrBa SharePoint secara otomatis.</li>
-              <li>Gunakan tombol <span className="font-semibold">Upload Report Portal</span> untuk mengunggah file Report Monitoring WO ISM agar kolom Status ISM terisi Nama Status yang cocok.</li>
+              <li>Klik <span className="font-semibold">Tarik CSR Google Sheets</span> untuk mengisi WO, Batch, dan Item.</li>
               <li>Klik <span className="font-semibold">Download Excel (.xlsx)</span> untuk menghasilkan file siap-kirim berformat standar Nutrifood.</li>
             </ul>
           </div>

@@ -12,33 +12,144 @@ const PORT = process.env.PORT || 3000;
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
-const CSR_URL = "https://docs.google.com/spreadsheets/d/1rgFh6Tnu9M0QZPCorwUBXtnzMz4G5UPj88zFq9d-lIk/gviz/tq?tqx=out:csv&gid=465219192";
+const CSR_SPREADSHEET_ID = "1rgFh6Tnu9M0QZPCorwUBXtnzMz4G5UPj88zFq9d-lIk";
+const CSR_PIVOT_URL = `https://docs.google.com/spreadsheets/d/${CSR_SPREADSHEET_ID}/gviz/tq?tqx=out:csv&gid=465219192`;
 const FORBA_URL = "https://nutrifoodindonesia.sharepoint.com/:x:/r/sites/GRBPlantInformation/_layouts/15/Doc.aspx?sourcedoc=%7B83B49353-B8B7-4F61-BC43-5C7B728F2FF8%7D&file=fOrBa.xlsx&action=default&mobileredirect=true&share=cQpTk7SDt7hhT7xDXHtyjy_4EgUDGxoWLJB2FfJTYqGvEHcSdA";
 
-// API Endpoint to fetch CSR CSV
-app.get('/api/fetch-csr', async (req, res) => {
+function parseCSVRows(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inQuotes) {
+      if (c === '"') {
+        if (text[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += c;
+      }
+    } else if (c === '"') {
+      inQuotes = true;
+    } else if (c === ',') {
+      row.push(cell);
+      cell = "";
+    } else if (c === '\n') {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = "";
+    } else if (c !== '\r') {
+      cell += c;
+    }
+  }
+  if (cell !== "" || row.length) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows;
+}
+
+function parseCSRDate(s: unknown): Date | null {
+  if (!s) return new Date();
+  const str = String(s).trim();
+  if (!isNaN(Number(str)) && Number(str) > 30000) {
+    return new Date(Math.round((Number(str) - 25569) * 86400 * 1000));
+  }
+  const m = str.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})(?:\s+(\d{1,2})[.:](\d{2})(?:[.:](\d{2}))?)?/);
+  if (m) {
+    return new Date(+m[3], +m[2] - 1, +m[1], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+  }
+  const m2 = str.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})(?:\s+(\d{1,2})[.:](\d{2})(?:[.:](\d{2}))?)?/);
+  if (m2) {
+    return new Date(+m2[1], +m2[2] - 1, +m2[3], +(m2[4] || 0), +(m2[5] || 0), +(m2[6] || 0));
+  }
+  const d = new Date(str);
+  return isNaN(d.getTime()) ? new Date() : d;
+}
+
+function normalizeMesinKey(s: string): string {
+  const str = String(s || "").trim();
+  let m = str.match(/6\s*line\s*c\s*(\d+)/i);
+  if (m) return "6 LINE C" + String(+m[1]).padStart(2, '0');
+  m = str.match(/10\s*line\s*0?(\d+)/i);
+  if (m) return "10 LINE " + (+m[1]);
+  if (/omag/i.test(str) && /packing/i.test(str)) return "Packing OMAG";
+  if (/omag/i.test(str)) return "Filling 10 Line Sticpack OMAG";
+  return str.toUpperCase();
+}
+
+function escapeCSV(val: string): string {
+  const s = String(val ?? "");
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+interface CSRUnifiedRecord {
+  mesin: string;
+  jamStr: string;
+  jamDate: Date;
+  wo: string;
+  batch: string;
+  item: string;
+}
+
+// API Endpoint to fetch CSR ONLINE 1.0 (PIVOT PROSES only)
+app.get('/api/fetch-csr', async (_req, res) => {
   try {
-    const response = await fetch(CSR_URL);
+    const response = await fetch(CSR_PIVOT_URL);
     if (!response.ok) {
       throw new Error(`HTTP error! status: ${response.status}`);
     }
     const csvText = await response.text();
-    res.setHeader('Content-Type', 'text/csv');
-    res.send(csvText);
+    const rows = parseCSVRows(csvText);
+    const seen = new Set<string>();
+    const records: CSRUnifiedRecord[] = [];
+    let lastMesin = "";
+
+    rows.slice(1).forEach(r => {
+      if (r[0] && r[0].trim()) lastMesin = r[0].trim();
+      const jamStr = (r[1] || "").trim();
+      const wo = (r[2] || "").trim();
+      const batch = (r[3] || "").trim();
+      const item = (r[4] || "").trim();
+      const jamDate = parseCSRDate(jamStr);
+      if (!lastMesin || !jamDate || (!wo && !batch)) return;
+
+      const key = `${normalizeMesinKey(lastMesin)}|${wo.toUpperCase()}|${batch.toUpperCase()}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      records.push({ mesin: lastMesin, jamStr, jamDate, wo, batch, item });
+    });
+
+    records.sort((a, b) => a.jamDate.getTime() - b.jamDate.getTime());
+
+    const lines = [
+      'Mesin,Jam Pasang,No WO,No Batch,Item,Sumber',
+      ...records.map(rec => [
+        escapeCSV(rec.mesin),
+        escapeCSV(rec.jamStr),
+        escapeCSV(rec.wo),
+        escapeCSV(rec.batch),
+        escapeCSV(rec.item),
+        'PIVOT PROSES',
+      ].join(','))
+    ];
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('X-CSR-Pivot-Count', String(records.length));
+    res.setHeader('X-CSR-Total-Count', String(records.length));
+    res.send(lines.join('\n'));
   } catch (error: any) {
-    console.error('Error fetching CSR:', error.message);
-    const sampleCSV = `Mesin,Jam Pasang,No WO,No Batch
-6 Line C01,21/12/2026 07:30:00,WO2026122101,B26122101QL
-6 Line C02,21/12/2026 08:00:00,WO2026122102,B26122102QL
-6 Line C03,21/12/2026 07:15:00,WO2026122103,B26122103QL
-6 Line C04,21/12/2026 09:30:00,WO2026122104,B26122104QL
-6 Line C05,21/12/2026 07:00:00,WO2026122105,B26122105QL
-10 Line 1,21/12/2026 08:30:00,WO2026122110,B26122110QL
-10 Line 3,21/12/2026 08:15:00,WO2026122111,B26122111QL
-Filling 10 Line Sticpack OMAG,21/12/2026 07:45:00,WO2026122120,B26122120QL
-Packing OMAG,21/12/2026 08:00:00,WO2026122121,B26122121QL`;
-    res.setHeader('Content-Type', 'text/csv');
-    res.send(sampleCSV);
+    console.error('Error fetching CSR PIVOT PROSES:', error.message);
+    res.status(502).json({ error: `Gagal menarik data PIVOT PROSES CSR ONLINE 1.0: ${error.message}` });
   }
 });
 

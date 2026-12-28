@@ -1,6 +1,7 @@
 {
-  "name": "Report ISM Dashboard",
-  "description": "Plant ISM Report Management and Data Sync Tool for CSR, fOrBa, and Report Portal",
+  "name": "REPORT HARIAN",
+  "description": "Plant Daily Report Management Tool for REPORT ISM and REPORT SHIFT",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
+
