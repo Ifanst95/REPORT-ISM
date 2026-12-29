@@ -243,7 +243,8 @@ export const applyCekBaut = <T extends CekBautBatchLike>(
         cekVal = 'LANJUTAN SHIFT 1';
         terisi++;
       } else {
-        cekVal = 'BELUM CEK BAUT';
+        // Tidak ada data fOrBa: kolom CEK BAUT dikosongkan saja.
+        cekVal = '';
         belum.push(`${blockName} ${rawBatch}`);
       }
       return { ...bt, cek: cekVal };
