@@ -186,11 +186,11 @@ app.get('/api/fetch-forba', async (req, res) => {
 
   // SharePoint meminta login akun Nutrifood, server tidak bisa menariknya.
   // Jangan mengembalikan data contoh: laporkan apa adanya supaya pengguna
-  // memakai tombol Upload fOrBa di aplikasi.
+  // sinkronisasi mirror fOrBa perlu diperiksa.
   return res.status(502).json({
     error:
       "fOrBa SharePoint meminta login akun Nutrifood, jadi server tidak bisa menariknya langsung. " +
-      "Download fOrBa.xlsx dari SharePoint, lalu pakai tombol Upload fOrBa di aplikasi."
+      "Sinkronisasi fOrBa sedang bermasalah, coba lagi beberapa saat."
   });
 });
 

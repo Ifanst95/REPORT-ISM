@@ -77,7 +77,6 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'preview' | 'instructions'>('preview');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const forbaInputRef = useRef<HTMLInputElement>(null);
   const stateRef = useRef<{ batches: BatchItem[] }[]>(state);
   stateRef.current = state;
   const statusMapRef = useRef<Record<string, string>>({});
@@ -371,22 +370,6 @@ export default function App() {
     } catch (e: any) {
       setMsg(`Tarik fOrBa gagal: ${e.message}`);
       return false;
-    }
-  };
-
-  const handleFOrBaUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setIsLoading(true);
-    setMsg(`Memproses file fOrBa ${file.name}...`);
-    try {
-      const buf = await file.arrayBuffer();
-      prosesFOrBa(buf, `file ${file.name}`);
-    } catch (err: any) {
-      setMsg(`Gagal memproses file fOrBa: ${err.message}`);
-    } finally {
-      setIsLoading(false);
-      if (forbaInputRef.current) forbaInputRef.current.value = "";
     }
   };
 
@@ -770,26 +753,6 @@ export default function App() {
             </button>
           )}
 
-          {activeMenu === 'ISM' && (
-            <div className="flex items-center gap-2 bg-gray-100 border border-gray-300 px-3 py-1.5 rounded-xl">
-              <span className="text-xs font-bold text-gray-700">Upload fOrBa:</span>
-              <input
-                type="file"
-                ref={forbaInputRef}
-                onChange={handleFOrBaUpload}
-                accept=".xlsx,.xls,.csv"
-                className="hidden"
-              />
-              <button
-                onClick={() => forbaInputRef.current?.click()}
-                disabled={isLoading}
-                className="flex items-center gap-1 bg-[#548235] hover:bg-[#436b2a] text-white px-3 py-1.5 rounded-lg text-xs font-medium transition disabled:opacity-50"
-              >
-                <Upload className="w-3.5 h-3.5" /> Pilih fOrBa.xlsx
-              </button>
-            </div>
-          )}
-
           <div className="flex items-center gap-2 bg-gray-100 border border-gray-300 px-3 py-1.5 rounded-xl">
             <span className="text-xs font-bold text-gray-700">
               {activeMenu === 'ISM' ? 'Upload Report Portal:' : 'Upload Report Infoshift Fillpack:'}
@@ -987,7 +950,7 @@ export default function App() {
             <ul className="list-disc list-inside space-y-1">
               <li>Pilih Tanggal Laporan dan Shift yang sesuai sebelum menarik data.</li>
               <li>Klik <span className="font-semibold">Tarik CSR Google Sheets</span> untuk mengisi WO, Batch, dan Item.</li>
-              <li>Untuk CEK BAUT: download <span className="font-semibold">fOrBa.xlsx</span> dari SharePoint (butuh login akun Nutrifood), lalu <span className="font-semibold">Upload fOrBa</span>. Kolom CEK BAUT terisi mengikuti data fOrBa dengan mencocokkan nomer batch WO CSR.</li>
+              <li>Untuk CEK BAUT: klik <span className="font-semibold">Tarik fOrBa SharePoint</span>, data ditarik langsung. Kolom CEK BAUT terisi mengikuti data fOrBa dengan mencocokkan nomer batch WO CSR.</li>
               <li>Klik <span className="font-semibold">Download Excel (.xlsx)</span> untuk menghasilkan file siap-kirim berformat standar Nutrifood.</li>
             </ul>
           </div>
