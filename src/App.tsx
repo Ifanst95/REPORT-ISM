@@ -8,8 +8,9 @@ import * as XLSX from 'xlsx';
 import { 
   FileSpreadsheet, 
   RefreshCw, 
-  Download, 
-  Upload, 
+  Download,
+  Copy,
+  Upload,
   Calendar, 
   Clock, 
   User, 
@@ -1099,7 +1100,9 @@ export default function App() {
     });
   };
 
-  const downloadExcel = () => {
+  // Susun tabel laporan (dipakai Download Excel dan Salin Tabel supaya
+  // hasil copas sama persis dengan file Excel-nya).
+  const buildReportAoa = () => {
     const p = tanggal.split("-");
     const tglDate = new Date(+p[0], +p[1] - 1, +p[2]);
     const shiftNum = Number(shift);
@@ -1171,6 +1174,37 @@ export default function App() {
       }
     });
 
+    return { aoa, merges, p };
+  };
+
+  // Salin tabel ke clipboard sebagai TSV (tab antar kolom, baris baru
+  // antar baris) supaya bisa langsung paste ke Excel/Google Sheets
+  // dengan kolom tetap rapi, sama seperti Download Excel.
+  const copyTable = async () => {
+    const { aoa } = buildReportAoa();
+    const clean = (v: any) => {
+      if (v === null || v === undefined) return "";
+      if (v instanceof Date) return tanggal;
+      return String(v).replace(/[\t\r\n]+/g, " ");
+    };
+    const tsv = aoa.map(row => (row || []).map(clean).join("\t")).join("\n");
+    try {
+      await navigator.clipboard.writeText(tsv);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = tsv;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    setMsg(`Tabel REPORT ${activeMenu === 'ISM' ? 'ISM' : 'SHIFT'} tersalin. Tinggal paste (Ctrl+V) ke Excel/Google Sheets.`);
+  };
+
+  const downloadExcel = () => {
+    const { aoa, merges, p } = buildReportAoa();
     const ws = XLSX.utils.aoa_to_sheet(aoa, { cellDates: true });
     ws["!merges"] = merges;
     if (activeMenu === 'ISM') {
@@ -1372,9 +1406,16 @@ export default function App() {
             </button>
           </div>
 
-          <button 
+          <button
+            onClick={copyTable}
+            className="flex items-center gap-2 bg-[#385723] hover:bg-[#2c471c] text-white px-5 py-2.5 rounded-xl font-medium text-sm shadow transition ml-auto"
+          >
+            <Copy className="w-4 h-4" /> Salin Tabel
+          </button>
+
+          <button
             onClick={downloadExcel}
-            className="flex items-center gap-2 bg-[#2f5597] hover:bg-[#203764] text-white px-5 py-2.5 rounded-xl font-medium text-sm shadow transition ml-auto"
+            className="flex items-center gap-2 bg-[#2f5597] hover:bg-[#203764] text-white px-5 py-2.5 rounded-xl font-medium text-sm shadow transition"
           >
             <Download className="w-4 h-4" /> Download Excel (.xlsx)
           </button>
