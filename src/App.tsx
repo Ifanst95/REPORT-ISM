@@ -60,7 +60,7 @@ const BLOCKS_ISM: MachineBlock[] = [
 
 // REPORT SHIFT (30 Des 2026): deskripsi OMAG kapital "10 LINE OMAG",
 // di bawahnya tambah blok mesin format baris/kolom sama,
-// Packing OMAG cukup 1 blok.
+// Packing OMAG cukup 1 blok dan dikosongkan (tidak diisi dari mana pun).
 const BLOCKS_SHIFT: MachineBlock[] = [
   ...BLOCKS_BASE,
   { name: "10 LINE OMAG", start: 116, slots: 7 },
@@ -414,6 +414,9 @@ export default function App() {
 
       let total = 0, onCount = 0;
       const updatedState = BLOCKS.map((b) => {
+        // Koreksi Ifan (30 Des 2026): PACKING OMAG REPORT SHIFT
+        // dikosongkan saja, jangan diisi dari mana pun (termasuk CSR).
+        if (activeMenu === 'SHIFT' && b.name === "PACKING OMAG") return { batches: [] };
         const list = (perMesin[b.name] || []).sort((a, c) => a.jam.getTime() - c.jam.getTime());
         const before = list.filter(x => x.jam < win.start && x.jam >= new Date(win.start.getTime() - lookbackHours * 3600 * 1000));
         const during = list.filter(x => x.jam >= win.start && x.jam < win.end);
@@ -541,10 +544,11 @@ export default function App() {
       const wb = XLSX.read(buf, { type: "array", cellDates: true });
       const map: Record<string, string> = {};
       let rows = 0;
-      // Ifan (30 Des 2026): FORMING KORSCH, PACKING TABLET SWEETENER, dan
-      // PACKING OMAG di REPORT SHIFT diisi dari ISM_Proper langsung:
+      // Ifan (30 Des 2026): FORMING KORSCH dan PACKING TABLET SWEETENER
+      // di REPORT SHIFT diisi dari ISM_Proper langsung:
       // NO WO = No. WO, NO BATCH = No Batch, ITEM = Nama Produk.
-      const properBlocks = ["FORMING KORSCH", "PACKING TABLET SWEETENER", "PACKING OMAG"];
+      // PACKING OMAG dikosongkan saja, jangan diisi dari mana pun.
+      const properBlocks = ["FORMING KORSCH", "PACKING TABLET SWEETENER"];
       const properRows: Record<string, { wo: string; batch: string; item: string; runtimeMin: string; jumlahSdm: string; jumlahBoxPacking: string }[]> = {};
       wb.SheetNames.forEach(sn => {
         const data = XLSX.utils.sheet_to_json<any[]>(wb.Sheets[sn], { header: 1, raw: true, defval: "" });
@@ -586,21 +590,18 @@ export default function App() {
           // pemetaan dari nama mesin saja membuat datanya tidak masuk.
           const blockName = /^cpt[_ ]?forming$/i.test(sheetName) ? "FORMING KORSCH"
             : /^cpp[_ ]?tablet$/i.test(sheetName) ? "PACKING TABLET SWEETENER"
-            : /^cpp[ _]?omag[_ ]?v2$/i.test(sheetName) ? "PACKING OMAG"
             : mapMesinCSR(mesin || sn);
           // Kode sheet CPF_/CPP_ bukan nama mesin blok proper.
           if (properBlocks.includes(blockName) && !/^(cpf|cpp)[_ ]/i.test(mesin || sn) && (wo || batch)) {
-            // Ifan (30 Des 2026): FORMING KORSCH memakai sheet CPT_Forming,
-            // PACKING TABLET SWEETENER memakai sheet CPP_TABLET, dan
-            // PACKING OMAG memakai sheet CPP OMAG_V2 di ISM_Proper,
-            // disesuaikan dengan shift serta isian di web
+            // Ifan (30 Des 2026): FORMING KORSCH memakai sheet CPT_Forming
+            // dan PACKING TABLET SWEETENER memakai sheet CPP_TABLET di
+            // ISM_Proper, disesuaikan dengan shift serta isian di web
             // (tanggal + shift yang dipilih), termasuk runtime satuan menit.
             // Mirror lama tanpa kolom Sheet/Tanggal/Shift tetap diterima
             // sampai sinkronisasi berikutnya membawa kolom itu.
             const properSheet: Record<string, RegExp> = {
               "FORMING KORSCH": /^cpt[_ ]?forming$/i,
               "PACKING TABLET SWEETENER": /^cpp[_ ]?tablet$/i,
-              "PACKING OMAG": /^cpp[ _]?omag[_ ]?v2$/i,
             };
             let accept = true;
             if (properSheet[blockName]) {
@@ -643,6 +644,8 @@ export default function App() {
       let properFilled = 0;
       const updatedState = stateRef.current.map((block, bi) => {
         const blockName = BLOCKS[bi]?.name || "";
+        // PACKING OMAG REPORT SHIFT dikosongkan, tidak diisi dari mana pun.
+        if (activeMenu === 'SHIFT' && blockName === "PACKING OMAG") return { batches: [] };
         // Blok proper: ganti isi blok dengan baris ISM_Proper terbaru
         // (maksimal sejumlah slot blok), counter/runtime tetap dicocokkan.
         if (activeMenu === 'SHIFT' && properRows[blockName]?.length) {
@@ -677,7 +680,7 @@ export default function App() {
       stateRef.current = updatedState;
       setState(updatedState);
       addMsg(`Runtime ISM_Proper terbaca: ${rows} baris, ${filled} batch tanpa counter terisi runtime-nya.` +
-        (properFilled ? ` FORMING KORSCH/PACKING TABLET SWEETENER/PACKING OMAG terisi ${properFilled} baris dari ISM_Proper (No. WO, No Batch, Nama Produk).` : ""));
+        (properFilled ? ` FORMING KORSCH/PACKING TABLET SWEETENER terisi ${properFilled} baris dari ISM_Proper (No. WO, No Batch, Nama Produk).` : ""));
       return true;
     } catch (e: any) {
       addMsg(`Tarik runtime ISM_Proper gagal: ${e.message}`);
@@ -778,8 +781,9 @@ export default function App() {
         counterMapRef.current = counterMap;
       }
 
-      const updatedState = stateRef.current.map(block => ({
-        batches: block.batches.map(bt => {
+      const updatedState = stateRef.current.map((block, bi) => ({
+        // PACKING OMAG REPORT SHIFT dikosongkan, tidak diisi dari mana pun.
+        batches: activeMenu === 'SHIFT' && BLOCKS[bi]?.name === "PACKING OMAG" ? [] : block.batches.map(bt => {
           if (activeMenu === 'ISM') {
             const key = normalizeWO(bt.wo);
             if (key && statusMap[key]) {
