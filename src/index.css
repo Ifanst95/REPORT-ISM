@@ -1,1 +1,15 @@
 @import "tailwindcss";
+
+/* Selama seret seleksi tabel: matikan seleksi teks, hover, dan
+   transisi supaya gerakan halus; input tidak menangkap mouse. */
+.tbl-dragging,
+.tbl-dragging * {
+  user-select: none !important;
+  cursor: cell !important;
+}
+.tbl-dragging tr {
+  transition: none !important;
+}
+.tbl-dragging input {
+  pointer-events: none;
+}

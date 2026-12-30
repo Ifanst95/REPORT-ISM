@@ -119,9 +119,14 @@ export default function App() {
   // Seleksi sel langsung di tabel preview (seret + Ctrl+C), seperti
   // spreadsheet: hasil salin TSV rapi ditempel ke Excel/Sheets.
   const [sel, setSel] = useState<{ a: { r: number; c: number }; b: { r: number; c: number } } | null>(null);
-  const dragSelRef = useRef<{ start: { r: number; c: number }; active: boolean } | null>(null);
+  const dragSelRef = useRef<{
+    start: { r: number; c: number }; cur: { r: number; c: number }; active: boolean;
+    rows: { top: number; bottom: number }[]; cols: { left: number; right: number }[];
+    raf: number; x: number; y: number;
+  } | null>(null);
   const tableRef = useRef<HTMLTableElement>(null);
   const tableWrapRef = useRef<HTMLDivElement>(null);
+  const selOverlayRef = useRef<HTMLDivElement>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const stateRef = useRef<{ batches: BatchItem[] }[]>(state);
@@ -1235,61 +1240,127 @@ export default function App() {
     return hit ? { backgroundColor: "#bfdbfe" } : undefined;
   };
 
-  // Posisi sel dari koordinat mouse (akurat walau ada sel gabungan
-  // rowSpan/colSpan seperti nama mesin).
-  const posFromEvent = (e: React.MouseEvent) => {
+  // Seret seleksi dibuat halus (30 Des 2026, Ifan: "kurang smooth"):
+  // selama seret TIDAK ada setState/re-render tabel dan tidak ada
+  // pengukuran layout per gerakan mouse. Batas baris/kolom diukur
+  // sekali saat mousedown, gerakan mouse diproses per frame
+  // (requestAnimationFrame), sorotan digambar satu overlay yang
+  // digeser langsung lewat DOM. State seleksi baru diset sekali
+  // saat mouse dilepas (untuk Ctrl+C). Listener dipasang di window
+  // supaya seret keluar tabel tidak putus, plus auto-scroll halus
+  // saat kursor dekat tepi atas/bawah layar.
+  const measureGrid = () => {
     const table = tableRef.current;
     if (!table || !table.rows.length) return null;
-    let r = table.rows.length - 1;
-    for (let i = 0; i < table.rows.length; i++) {
-      const rect = table.rows[i].getBoundingClientRect();
-      if (e.clientY < rect.bottom) { r = i; break; }
-    }
-    const head = table.rows[0].cells;
-    let c = head.length - 1;
-    for (let i = 0; i < head.length; i++) {
-      const rect = head[i].getBoundingClientRect();
-      if (e.clientX < rect.right) { c = i; break; }
-    }
-    return { r, c };
+    const rows = Array.from(table.rows).map(tr => ({ top: tr.offsetTop, bottom: tr.offsetTop + tr.offsetHeight }));
+    const cols = Array.from(table.rows[0].cells).map(td => ({ left: td.offsetLeft, right: td.offsetLeft + td.offsetWidth }));
+    return { rows, cols };
   };
 
-  const onTableMouseDown = (e: React.MouseEvent) => {
-    if (e.button !== 0) return;
-    const pos = posFromEvent(e);
+  const posFromPoint = (x: number, y: number) => {
+    const drag = dragSelRef.current;
+    const table = tableRef.current;
+    if (!drag || !table) return null;
+    const rect = table.getBoundingClientRect();
+    const px = x - rect.left, py = y - rect.top;
+    let r = drag.rows.length - 1;
+    for (let i = 0; i < drag.rows.length; i++) if (py < drag.rows[i].bottom) { r = i; break; }
+    let c = drag.cols.length - 1;
+    for (let i = 0; i < drag.cols.length; i++) if (px < drag.cols[i].right) { c = i; break; }
+    return { r: Math.max(0, r), c: Math.max(0, c) };
+  };
+
+  const paintOverlay = () => {
+    const drag = dragSelRef.current;
+    const ov = selOverlayRef.current;
+    if (!drag || !ov) return;
+    const r1 = Math.min(drag.start.r, drag.cur.r), r2 = Math.max(drag.start.r, drag.cur.r);
+    const c1 = Math.min(drag.start.c, drag.cur.c), c2 = Math.max(drag.start.c, drag.cur.c);
+    ov.style.display = "block";
+    ov.style.left = `${drag.cols[c1].left}px`;
+    ov.style.top = `${drag.rows[r1].top}px`;
+    ov.style.width = `${drag.cols[c2].right - drag.cols[c1].left}px`;
+    ov.style.height = `${drag.rows[r2].bottom - drag.rows[r1].top}px`;
+  };
+
+  const dragFrame = () => {
+    const drag = dragSelRef.current;
+    if (!drag) return;
+    drag.raf = 0;
+    // Auto-scroll halus dekat tepi layar supaya bisa seret jauh.
+    const edge = 56;
+    if (drag.y < edge) window.scrollBy(0, -Math.ceil((edge - drag.y) / 3));
+    else if (drag.y > window.innerHeight - edge) window.scrollBy(0, Math.ceil((drag.y - (window.innerHeight - edge)) / 3));
+    const pos = posFromPoint(drag.x, drag.y);
     if (!pos) return;
-    if (e.shiftKey && sel) {
-      dragSelRef.current = { start: sel.a, active: true };
-      setSel({ a: sel.a, b: pos });
-      e.preventDefault();
-    } else {
-      dragSelRef.current = { start: pos, active: false };
+    if (!drag.active && pos.r === drag.start.r && pos.c === drag.start.c) return;
+    if (!drag.active) {
+      drag.active = true;
+      tableWrapRef.current?.classList.add("tbl-dragging");
+      window.getSelection()?.removeAllRanges();
+      const ae = document.activeElement as HTMLElement | null;
+      if (ae && ae.tagName === "INPUT" && tableRef.current?.contains(ae)) ae.blur();
+      setSel(null); // sorotan lama digantikan overlay selama seret
+    }
+    if (pos.r !== drag.cur.r || pos.c !== drag.cur.c) {
+      drag.cur = pos;
+      paintOverlay();
+    }
+    if (drag.y < edge || drag.y > window.innerHeight - edge) {
+      drag.raf = requestAnimationFrame(dragFrame);
     }
   };
 
-  const onTableMouseMove = (e: React.MouseEvent) => {
+  const onDragMove = (e: MouseEvent) => {
     const drag = dragSelRef.current;
     if (!drag || !(e.buttons & 1)) return;
-    const pos = posFromEvent(e);
-    if (!pos || (pos.r === drag.start.r && pos.c === drag.start.c)) return;
-    drag.active = true;
-    setSel({ a: drag.start, b: pos });
-    e.preventDefault();
-    window.getSelection()?.removeAllRanges();
-    const ae = document.activeElement as HTMLElement | null;
-    if (ae && ae.tagName === "INPUT" && tableRef.current?.contains(ae)) ae.blur();
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    if (!drag.raf) drag.raf = requestAnimationFrame(dragFrame);
   };
 
-  const onTableMouseUp = () => {
+  const onDragUp = () => {
     const drag = dragSelRef.current;
+    window.removeEventListener("mousemove", onDragMove);
+    window.removeEventListener("mouseup", onDragUp);
+    if (!drag) return;
+    if (drag.raf) cancelAnimationFrame(drag.raf);
     dragSelRef.current = null;
-    if (drag?.active) {
+    tableWrapRef.current?.classList.remove("tbl-dragging");
+    if (selOverlayRef.current) selOverlayRef.current.style.display = "none";
+    if (drag.active) {
+      setSel({ a: drag.start, b: drag.cur });
       // Fokus ke pembungkus tabel supaya Ctrl+C tertangkap handler
       // salin, bukan menyalin teks di dalam input.
       setTimeout(() => tableWrapRef.current?.focus(), 0);
     } else {
       setSel(null); // klik biasa: edit sel seperti semula
     }
+  };
+
+  const onTableMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    const grid = measureGrid();
+    if (!grid) return;
+    dragSelRef.current = {
+      start: { r: 0, c: 0 }, cur: { r: 0, c: 0 }, active: false,
+      rows: grid.rows, cols: grid.cols, raf: 0, x: e.clientX, y: e.clientY,
+    };
+    const pos = posFromPoint(e.clientX, e.clientY);
+    if (!pos) { dragSelRef.current = null; return; }
+    if (e.shiftKey && sel) {
+      dragSelRef.current.start = sel.a;
+      dragSelRef.current.cur = pos;
+      dragSelRef.current.active = true;
+      tableWrapRef.current?.classList.add("tbl-dragging");
+      paintOverlay();
+      e.preventDefault();
+    } else {
+      dragSelRef.current.start = pos;
+      dragSelRef.current.cur = pos;
+    }
+    window.addEventListener("mousemove", onDragMove);
+    window.addEventListener("mouseup", onDragUp);
   };
 
   const onTableCopy = (e: React.ClipboardEvent) => {
@@ -1555,12 +1626,10 @@ export default function App() {
             onKeyDown={onTableKeyDown}
             className="overflow-x-auto outline-none"
           >
+            <div className="relative">
             <table
               ref={tableRef}
               onMouseDown={onTableMouseDown}
-              onMouseMove={onTableMouseMove}
-              onMouseUp={onTableMouseUp}
-              onMouseLeave={onTableMouseUp}
               className="w-full border-collapse bg-white text-xs sm:text-sm"
             >
               <thead>
@@ -1693,6 +1762,12 @@ export default function App() {
                 })}
               </tbody>
             </table>
+            <div
+              ref={selOverlayRef}
+              aria-hidden="true"
+              className="pointer-events-none absolute z-10 hidden border-2 border-blue-500 bg-blue-400/25"
+            />
+            </div>
           </div>
         </div>
       ) : (
