@@ -50,12 +50,15 @@ const BLOCKS_BASE: MachineBlock[] = [];
   BLOCKS_BASE.push({ name: "10 LINE 4", start: 111, slots: 5 });
 })();
 
-// REPORT ISM: 10 Line OMAG, Packing OMAG + blok pendingan seperti semula.
+// REPORT ISM: 10 LINE 2 dihapus (30 Des 2026, khusus ISM; REPORT SHIFT
+// tetap ada), baris Excel blok sesudahnya naik 5. Lalu 10 Line OMAG,
+// Packing OMAG + blok pendingan seperti semula.
 const BLOCKS_ISM: MachineBlock[] = [
-  ...BLOCKS_BASE,
-  { name: "10 Line OMAG", start: 116, slots: 7 },
-  { name: "Packing OMAG", start: 123, slots: 5 },
-  { name: "Packing OMAG", start: 128, slots: 14, defaultStatus: "Pendingan " },
+  ...BLOCKS_BASE.filter(b => b.name !== "10 LINE 2").map(b =>
+    b.start > 101 ? { ...b, start: b.start - 5 } : b),
+  { name: "10 Line OMAG", start: 111, slots: 7 },
+  { name: "Packing OMAG", start: 118, slots: 5 },
+  { name: "Packing OMAG", start: 123, slots: 14, defaultStatus: "Pendingan " },
 ];
 
 // REPORT SHIFT (30 Des 2026): deskripsi OMAG kapital "10 LINE OMAG",
@@ -92,11 +95,12 @@ export default function App() {
   const BLOCKS = activeMenu === 'SHIFT' ? BLOCKS_SHIFT : BLOCKS_ISM;
   const lastMenuRef = useRef<'ISM' | 'SHIFT' | null>(null);
   const chooseMenu = (menu: 'ISM' | 'SHIFT' | null) => {
-    // Blok setelah OMAG beda antara ISM dan SHIFT: kosongkan
-    // ekornya saat pindah laporan supaya data tidak tertukar blok.
+    // Blok setelah 10 LINE 1 beda antara ISM dan SHIFT (ISM tanpa
+    // 10 LINE 2, ekor OMAG/packing juga beda): kosongkan mulai indeks
+    // 19 saat pindah laporan supaya data tidak tertukar blok.
     if (menu && lastMenuRef.current && menu !== lastMenuRef.current) {
       const cleared = stateRef.current.map((block, i) =>
-        i > BLOCKS_BASE.length ? { batches: [] } : block);
+        i > 18 ? { batches: [] } : block);
       stateRef.current = cleared;
       setState(cleared);
     }
