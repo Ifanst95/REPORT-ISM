@@ -338,7 +338,17 @@ export default function App() {
   };
 
   const runtimeFor = (batch: string, wo: string, machineName = ""): string => {
-    if (machineName === "PACKING TABLET SWEETENER") return "";
+    // Ifan (30 Des 2026): Runtime PACKING TABLET SWEETENER dan
+    // PACKING OMAG tarikan per No WO / No BATCH dari ISM_Proper,
+    // dibagi 60 lalu dibulatkan tanpa koma di displayRuntime.
+    if (machineName === "PACKING TABLET SWEETENER" || machineName === "PACKING OMAG") {
+      const wk = normalizeWO(wo), bk = normalizeBatchKey(batch);
+      return runtimeMapRef.current[`PACK:${machineName}|WO:${wk}|BATCH:${bk}`] ||
+        runtimeMapRef.current[`PACK:${machineName}|WO:${getFourDigitWO(wk)}|BATCH:${bk}`] ||
+        runtimeMapRef.current[`PACK:${machineName}|WO:${wk}`] ||
+        runtimeMapRef.current[`PACK:${machineName}|WO:${getFourDigitWO(wk)}`] ||
+        runtimeMapRef.current[`PACK:${machineName}|BATCH:${bk}`] || "";
+    }
     const woKey = normalizeWO(wo);
     const cpf = cpfSheetFor(machineName);
     if (cpf) {
@@ -613,6 +623,8 @@ export default function App() {
       // (runtime kosong), baris ringkasan per No. WO membawa Durasi
       // (Runtime) tanpa tanggal/shift. Keduanya dicocokkan per WO.
       const cpfDetailWO = new Set<string>();
+      const packingDetailWO = new Set<string>();
+      const packingRuntimeRows: { block: string; wo: string; batch: string; value: number; dated: boolean }[] = [];
       const cpfRuntimeRows: { sheet: string; wo: string; runtime: string; dated: boolean }[] = [];
       const cpfDateShiftMatch = (rowTanggalRaw: any, rowShift: string): boolean => {
         const shNum = String(rowShift || "").match(/\d+/);
@@ -704,6 +716,23 @@ export default function App() {
             cpfDetailWO.add(`${cpfSheetRow}|${normalizeWO(wo)}`);
             cpfDetailWO.add(`${cpfSheetRow}|${getFourDigitWO(normalizeWO(wo))}`);
           }
+          // Runtime packing per No WO/No BATCH: TABLET dari Jumlah Box
+          // Packing CPP_TABLET; OMAG dari Jumlah Box Packing CPP OMAG_V2
+          // (cadangan Durasi (Runtime) dalam menit bila box kosong).
+          const packingBlock = /^cpp[_ ]?tablet$/i.test(sheetName) ? "PACKING TABLET SWEETENER"
+            : /^cpp[_ ]?omag[_ ]?v2$/i.test(sheetName) ? "PACKING OMAG" : "";
+          if (packingBlock && (wo || batch)) {
+            const dated = cpfDateShiftMatch(rowTanggalRaw, rowShift);
+            if (dated && wo) {
+              packingDetailWO.add(`${packingBlock}|${normalizeWO(wo)}`);
+              packingDetailWO.add(`${packingBlock}|${getFourDigitWO(normalizeWO(wo))}`);
+            }
+            const boxRaw2 = boxCol >= 0 ? row[boxCol] : "";
+            const boxNum2 = boxRaw2 === null || boxRaw2 === undefined || String(boxRaw2).trim() === "" ? NaN : Number(String(boxRaw2).replace(",", "."));
+            const minVal = packingBlock === "PACKING OMAG" && runtimeCol >= 0 ? parseFloat(formatRuntimeMinutes(row[runtimeCol])) : NaN;
+            const value = !isNaN(boxNum2) ? boxNum2 : minVal;
+            if (!isNaN(value) && value > 0) packingRuntimeRows.push({ block: packingBlock, wo: normalizeWO(wo), batch: normalizeBatchKey(batch), value, dated });
+          }
           const runtime = runtimeCol >= 0 ? formatRuntime(row[runtimeCol]) : "";
           if (!runtime) return;
           const batchKey = normalizeBatchKey(batch);
@@ -737,13 +766,27 @@ export default function App() {
         if (four !== r.wo) add(`CPF:${r.sheet}|WO:${four}`);
         rows++;
       });
+      packingRuntimeRows.forEach(r => {
+        if (!r.dated && r.wo && !packingDetailWO.has(`${r.block}|${r.wo}`) && !packingDetailWO.has(`${r.block}|${getFourDigitWO(r.wo)}`)) return;
+        const addPack = (key: string) => {
+          const prev = parseFloat(map[key] || "0");
+          map[key] = String((isNaN(prev) ? 0 : prev) + r.value);
+        };
+        if (r.wo && r.batch) addPack(`PACK:${r.block}|WO:${r.wo}|BATCH:${r.batch}`);
+        if (r.wo) addPack(`PACK:${r.block}|WO:${r.wo}`);
+        if (r.batch) addPack(`PACK:${r.block}|BATCH:${r.batch}`);
+        rows++;
+      });
       runtimeMapRef.current = map;
       let filled = 0;
       let properFilled = 0;
       const updatedState = stateRef.current.map((block, bi) => {
         const blockName = BLOCKS[bi]?.name || "";
-        // PACKING OMAG REPORT SHIFT dikosongkan, tidak diisi dari mana pun.
-        if (activeMenu === 'SHIFT' && blockName === "PACKING OMAG") return { batches: [] };
+        // PACKING OMAG REPORT SHIFT dikosongkan, tidak diisi otomatis;
+        // baris yang sudah ada hanya diisi runtime per No WO/No BATCH.
+        if (activeMenu === 'SHIFT' && blockName === "PACKING OMAG") {
+          return { batches: block.batches.map(bt => ({ ...bt, runtime: runtimeFor(bt.batch, bt.wo, blockName) || bt.runtime })) };
+        }
         // Blok proper: ganti isi blok dengan baris ISM_Proper terbaru
         // (maksimal sejumlah slot blok), counter/runtime tetap dicocokkan.
         if (activeMenu === 'SHIFT' && properRows[blockName]?.length) {
@@ -761,7 +804,7 @@ export default function App() {
               counter: blockName === "PACKING TABLET SWEETENER" ? x.jumlahSdm : (counterMapRef.current[normalizeBatchKey(x.batch)] || ""),
               // Runtime blok sheet-khusus (CPT_Forming/CPP_TABLET) hanya
               // dari sheet itu; kosong bila sheet itu tidak ada runtime-nya.
-              runtime: blockName === "PACKING TABLET SWEETENER" ? x.jumlahBoxPacking : (x.runtimeMin || (isRuntimeMinutesBlock(blockName) ? "" : runtimeFor(x.batch, x.wo, blockName))),
+              runtime: blockName === "PACKING TABLET SWEETENER" ? (runtimeFor(x.batch, x.wo, blockName) || x.jumlahBoxPacking) : (x.runtimeMin || (isRuntimeMinutesBlock(blockName) ? "" : runtimeFor(x.batch, x.wo, blockName))),
               ket: "",
               isCarryOver: false,
             })),
