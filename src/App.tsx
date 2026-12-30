@@ -586,18 +586,21 @@ export default function App() {
           // pemetaan dari nama mesin saja membuat datanya tidak masuk.
           const blockName = /^cpt[_ ]?forming$/i.test(sheetName) ? "FORMING KORSCH"
             : /^cpp[_ ]?tablet$/i.test(sheetName) ? "PACKING TABLET SWEETENER"
+            : /^cpp[ _]?omag[_ ]?v2$/i.test(sheetName) ? "PACKING OMAG"
             : mapMesinCSR(mesin || sn);
           // Kode sheet CPF_/CPP_ bukan nama mesin blok proper.
           if (properBlocks.includes(blockName) && !/^(cpf|cpp)[_ ]/i.test(mesin || sn) && (wo || batch)) {
-            // Ifan (30 Des 2026): FORMING KORSCH memakai sheet CPT_Forming
-            // dan PACKING TABLET SWEETENER memakai sheet CPP_TABLET di
-            // ISM_Proper, disesuaikan dengan shift serta isian di web
+            // Ifan (30 Des 2026): FORMING KORSCH memakai sheet CPT_Forming,
+            // PACKING TABLET SWEETENER memakai sheet CPP_TABLET, dan
+            // PACKING OMAG memakai sheet CPP OMAG_V2 di ISM_Proper,
+            // disesuaikan dengan shift serta isian di web
             // (tanggal + shift yang dipilih), termasuk runtime satuan menit.
             // Mirror lama tanpa kolom Sheet/Tanggal/Shift tetap diterima
             // sampai sinkronisasi berikutnya membawa kolom itu.
             const properSheet: Record<string, RegExp> = {
               "FORMING KORSCH": /^cpt[_ ]?forming$/i,
               "PACKING TABLET SWEETENER": /^cpp[_ ]?tablet$/i,
+              "PACKING OMAG": /^cpp[ _]?omag[_ ]?v2$/i,
             };
             let accept = true;
             if (properSheet[blockName]) {
