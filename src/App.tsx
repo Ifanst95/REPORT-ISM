@@ -675,7 +675,7 @@ export default function App() {
       };
       wb.SheetNames.forEach(sn => {
         const data = XLSX.utils.sheet_to_json<any[]>(wb.Sheets[sn], { header: 1, raw: true, defval: "" });
-        let headerIdx = -1, batchCol = -1, woCol = -1, runtimeCol = -1, mesinCol = -1, produkCol = -1, sheetCol = -1, tanggalCol = -1, shiftCol = -1, sdmCol = -1, boxCol = -1;
+        let headerIdx = -1, batchCol = -1, woCol = -1, runtimeCol = -1, mesinCol = -1, produkCol = -1, sheetCol = -1, tanggalCol = -1, shiftCol = -1, sdmCol = -1, boxCol = -1, jamCol = -1;
         for (let i = 0; i < data.length; i++) {
           const cells = (data[i] || []).map(normalizeHeaderCell);
           // Koreksi Ifan (30 Des 2026): runtime FORMING KORSCH dari kolom
@@ -697,7 +697,11 @@ export default function App() {
           // Jumlah Box Packing ISM_Proper: TOTAL RUNTIME PACKING
           // TABLET SWEETENER (CPP_TABLET) dan PACKING OMAG.
           const bxc = cells.findIndex(c => c === "jumlah box packing" || (c.split(" ").includes("box") && c.split(" ").includes("packing")));
-          if ((r >= 0 || pc >= 0) && (b >= 0 || w >= 0)) { headerIdx = i; runtimeCol = r; batchCol = b; woCol = w; mesinCol = mc; produkCol = pc; sheetCol = sc; tanggalCol = tc; shiftCol = shc; sdmCol = sdc; boxCol = bxc; break; }
+          // Jam Selesai kegiatan (mirror ISM_Proper): batas tarikan
+          // TOTAL RUNTIME PACKING TABLET SWEETENER shift 1 pas sampai
+          // 14:00:00 (Ifan 30 Des 2026).
+          const jc = cells.findIndex(c => c === "jam selesai" || c === "waktu selesai");
+          if ((r >= 0 || pc >= 0) && (b >= 0 || w >= 0)) { headerIdx = i; runtimeCol = r; batchCol = b; woCol = w; mesinCol = mc; produkCol = pc; sheetCol = sc; tanggalCol = tc; shiftCol = shc; sdmCol = sdc; boxCol = bxc; jamCol = jc; break; }
         }
         if (headerIdx < 0) return;
         data.slice(headerIdx + 1).forEach(row => {
@@ -744,7 +748,14 @@ export default function App() {
               const sdmRaw = sdmCol >= 0 ? row[sdmCol] : "";
               const boxRaw = boxCol >= 0 ? row[boxCol] : "";
               const boxNum = boxRaw === null || boxRaw === undefined || String(boxRaw).trim() === "" ? NaN : Number(String(boxRaw).replace(",", "."));
-              const entry = { wo, batch, item, runtimeMin: (isRuntimeMinutesBlock(blockName) || blockName === "PACKING OMAG") && runtimeCol >= 0 ? formatRuntimeMinutes(row[runtimeCol]) : "", jumlahSdm: sdmRaw === null || sdmRaw === undefined ? "" : String(sdmRaw).trim(), jumlahBoxPacking: isNaN(boxNum) ? String(boxRaw ?? "").trim() : (boxNum % 1 === 0 ? String(boxNum) : String(boxNum)) };
+              // Batas shift 1 pas 14:00:00 juga untuk cadangan
+              // jumlahBoxPacking baris blok PACKING TABLET SWEETENER.
+              let boxPastCutoff = false;
+              if (blockName === "PACKING TABLET SWEETENER" && Number(shift) === 1 && jamCol >= 0) {
+                const jm = String(row[jamCol] ?? "").match(/(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?/);
+                if (jm) boxPastCutoff = Number(jm[1]) * 3600 + Number(jm[2]) * 60 + Number(jm[3] || 0) > 14 * 3600;
+              }
+              const entry = { wo, batch, item, runtimeMin: (isRuntimeMinutesBlock(blockName) || blockName === "PACKING OMAG") && runtimeCol >= 0 ? formatRuntimeMinutes(row[runtimeCol]) : "", jumlahSdm: sdmRaw === null || sdmRaw === undefined ? "" : String(sdmRaw).trim(), jumlahBoxPacking: boxPastCutoff ? "" : isNaN(boxNum) ? String(boxRaw ?? "").trim() : (boxNum % 1 === 0 ? String(boxNum) : String(boxNum)) };
               const dup = list.findIndex(x => x.wo === wo && x.batch === batch);
               if (dup >= 0) list[dup] = entry;
               else list.push(entry);
@@ -777,7 +788,20 @@ export default function App() {
             // baris ringkasan tanpa tanggal/shift (itu total per
             // WO/per hari, bukan per shift).
             const tabletPerShift = packingBlock !== "PACKING TABLET SWEETENER" || dated;
-            if (tabletPerShift && !isNaN(value) && value > 0) packingRuntimeRows.push({ block: packingBlock, wo: normalizeWO(wo), batch: normalizeBatchKey(batch), value, dated });
+            // Shift 1 pas sampai 14:00:00: baris CPP_TABLET yang jam
+            // selesainya lewat 14:00:00 tidak masuk TOTAL RUNTIME
+            // shift 1; tepat 14:00:00 ikut. Extractor mirror sudah
+            // menyaring per baris kegiatan, ini penjaga di web.
+            let tabletBeforeCutoff = true;
+            if (packingBlock === "PACKING TABLET SWEETENER" && Number(shift) === 1 && jamCol >= 0) {
+              const jamRaw = row[jamCol];
+              const jm = String(jamRaw ?? "").match(/(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?/);
+              if (jm) {
+                const jamSecs = Number(jm[1]) * 3600 + Number(jm[2]) * 60 + Number(jm[3] || 0);
+                tabletBeforeCutoff = jamSecs <= 14 * 3600;
+              }
+            }
+            if (tabletPerShift && tabletBeforeCutoff && !isNaN(value) && value > 0) packingRuntimeRows.push({ block: packingBlock, wo: normalizeWO(wo), batch: normalizeBatchKey(batch), value, dated });
           }
           const runtime = runtimeCol >= 0 ? formatRuntime(row[runtimeCol]) : "";
           if (!runtime) return;
