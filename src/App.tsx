@@ -1112,7 +1112,10 @@ export default function App() {
     if (activeMenu === 'ISM') {
       aoa[4] = ["MESIN", "STATUS MESIN \nON/OFF", "NO WO BY CSR", "NO BATCH", "CEK BAUT AWAL SHIFT ATAU GANTI BATCH", "STATUS REPORT PORTAL"];
     } else {
-      aoa[4] = ["MESIN", "NO WO BY CSR", "NO BATCH", "ITEM", "COUNTER", "TOTAL RUNTIME", "JUMLAH BOX"];
+      // Ifan (30 Des 2026): download Excel REPORT SHIFT kolom
+      // COUNTER disembunyikan, di samping TOTAL RUNTIME ditambah
+      // 2 kolom kosong, lalu kolom JUMLAH BOX.
+      aoa[4] = ["MESIN", "NO WO BY CSR", "NO BATCH", "ITEM", "TOTAL RUNTIME", "", "", "JUMLAH BOX"];
     }
 
     const merges: XLSX.Range[] = [];
@@ -1150,27 +1153,18 @@ export default function App() {
             hasData ? bt.status : ""
           ];
         } else {
-          // Ifan (30 Des 2026): data Counter mesin 6 LINE C01 sampai
-          // FORMING KORSCH jangan ditampilkan pada download Excel.
-          // Counter PACKING TABLET SWEETENER dikosongkan (TOTAL
-          // RUNTIME-nya Jumlah_SDM) dan PACKING OMAG tetap
-          // dimunculkan, lalu 2 kolom kosong setelah Counter sebelum
-          // TOTAL RUNTIME. Blok mesin lain kolom Counter-nya kosong.
-          const korschIdx = BLOCKS.findIndex(x => x.name === "FORMING KORSCH");
-          const hideCounter = korschIdx >= 0 && i <= korschIdx;
-          const showCounter = !hideCounter &&
-            (b.name === "PACKING TABLET SWEETENER" || b.name === "PACKING OMAG");
-          const extraEmptyCols = showCounter ? ["", ""] : [];
+          // Ifan (30 Des 2026): kolom COUNTER disembunyikan pada
+          // download Excel REPORT SHIFT; di samping TOTAL RUNTIME
+          // ada 2 kolom kosong, lalu JUMLAH BOX (PACKING TABLET
+          // SWEETENER dari Jumlah Box Packing ISM_Proper).
           aoa[start + r - 1] = [
             r === 0 ? b.name : "",
             woDisplay,
             hasData ? bt.batch : "",
             hasData ? bt.item : "",
-            showCounter && hasData && b.name !== "PACKING TABLET SWEETENER" ? bt.counter : "",
-            ...extraEmptyCols,
             hasData ? displayRuntime(b.name, bt) : "",
-            // JUMLAH BOX di samping TOTAL RUNTIME: PACKING TABLET
-            // SWEETENER dari Jumlah Box Packing ISM_Proper.
+            "",
+            "",
             hasData && b.name === "PACKING TABLET SWEETENER" ? (bt.jumlahBox || "") : ""
           ];
         }
@@ -1187,7 +1181,7 @@ export default function App() {
     } else {
       ws["!cols"] = [
         { wch: 24.08 }, { wch: 19.5 }, { wch: 13.86 }, { wch: 35 },
-        { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 18 }
+        { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 18 }
       ];
     }
 
