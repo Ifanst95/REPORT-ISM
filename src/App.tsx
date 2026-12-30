@@ -9,7 +9,6 @@ import {
   FileSpreadsheet, 
   RefreshCw, 
   Download,
-  Copy,
   Upload,
   Calendar, 
   Clock, 
@@ -117,6 +116,12 @@ export default function App() {
   const [msg, setMsg] = useState<string>("Siap. Tarik CSR Google Sheets dan data pendukung.");
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<'preview' | 'instructions'>('preview');
+  // Seleksi sel langsung di tabel preview (seret + Ctrl+C), seperti
+  // spreadsheet: hasil salin TSV rapi ditempel ke Excel/Sheets.
+  const [sel, setSel] = useState<{ a: { r: number; c: number }; b: { r: number; c: number } } | null>(null);
+  const dragSelRef = useRef<{ start: { r: number; c: number }; active: boolean } | null>(null);
+  const tableRef = useRef<HTMLTableElement>(null);
+  const tableWrapRef = useRef<HTMLDivElement>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const stateRef = useRef<{ batches: BatchItem[] }[]>(state);
@@ -1177,30 +1182,139 @@ export default function App() {
     return { aoa, merges, p };
   };
 
-  // Salin tabel ke clipboard sebagai TSV (tab antar kolom, baris baru
-  // antar baris) supaya bisa langsung paste ke Excel/Google Sheets
-  // dengan kolom tetap rapi, sama seperti Download Excel.
-  const copyTable = async () => {
-    const { aoa } = buildReportAoa();
-    const clean = (v: any) => {
-      if (v === null || v === undefined) return "";
-      if (v instanceof Date) return tanggal;
-      return String(v).replace(/[\t\r\n]+/g, " ");
+  // --- Salin langsung dari tabel preview ---
+  // Ifan (30 Des 2026): bukan tombol, tapi seleksi sel/baris di
+  // tabel webnya lalu Ctrl+C, paste rapi ke Excel. Sel tabel berupa
+  // <input> sehingga seleksi teks biasa tidak menyalin nilainya;
+  // karena itu seleksi dibuat ala spreadsheet (seret = pilih rentang
+  // sel, klik satu sel = edit seperti biasa, Shift+klik = perluas,
+  // Ctrl+A saat tabel terfokus = pilih semua).
+  const blockRows = (i: number) => Math.max(BLOCKS[i].slots, state[i].batches.length);
+  const gridRowOf = (i: number, r: number) =>
+    5 + BLOCKS.slice(0, i).reduce((sum, _b, j) => sum + blockRows(j), 0) + r;
+  const gridCols = activeMenu === 'ISM' ? 7 : 8;
+
+  // Isi tabel persis seperti yang tampil di preview (baris 0 header,
+  // 1-3 TANGGAL/SHIFT/PENANGGUNG JAWAB, 4 kosong, lalu blok mesin;
+  // nama mesin/status diulang tiap baris supaya paste tetap rapi).
+  const buildVisibleGrid = (): string[][] => {
+    const grid: string[][] = [];
+    grid.push(activeMenu === 'ISM'
+      ? ["Baris", "MESIN", "STATUS MESIN", "NO WO BY CSR", "NO BATCH", "CEK BAUT (AWAL SHIFT / GANTI BATCH)", "STATUS REPORT PORTAL"]
+      : ["Baris", "MESIN", "NO WO BY CSR", "NO BATCH", "ITEM", "COUNTER", "TOTAL RUNTIME", "JUMLAH BOX"]);
+    const meta = (label: string, value: string) => {
+      const row = Array(gridCols).fill("");
+      row[1] = label;
+      row[activeMenu === 'ISM' ? 3 : 2] = value;
+      return row;
     };
-    const tsv = aoa.map(row => (row || []).map(clean).join("\t")).join("\n");
-    try {
-      await navigator.clipboard.writeText(tsv);
-    } catch {
-      const ta = document.createElement("textarea");
-      ta.value = tsv;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      document.body.removeChild(ta);
+    grid.push(["1", ...meta("TANGGAL", tanggal).slice(1)]);
+    grid.push(["2", ...meta("SHIFT", shift).slice(1)]);
+    grid.push(["3", ...meta("PENANGGUNG JAWAB", pj).slice(1)]);
+    grid.push(Array(gridCols).fill(""));
+    BLOCKS.forEach((b, i) => {
+      const batches = state[i].batches;
+      const status = b.defaultStatus || (batches.length ? "ON" : "OFF");
+      for (let r = 0; r < blockRows(i); r++) {
+        const bt = batches[r] || { wo: "", batch: "", item: "", cek: "", status: "", counter: "", runtime: "", jumlahBox: "", ket: "", isCarryOver: false };
+        const woDisplay = activeMenu === 'SHIFT' ? getFourDigitWO(bt.wo) : bt.wo;
+        grid.push(activeMenu === 'ISM'
+          ? [String(b.start + r), b.name, status, woDisplay, bt.batch, bt.cek, bt.status]
+          : [String(b.start + r), b.name, woDisplay, bt.batch, bt.item, bt.counter,
+             displayRuntime(b.name, bt),
+             b.name === "PACKING TABLET SWEETENER" ? (bt.jumlahBox || "") : ""]);
+      }
+    });
+    return grid;
+  };
+
+  const selStyle = (r1: number, c1: number, r2 = r1, c2 = c1) => {
+    if (!sel) return undefined;
+    const hit = r2 >= Math.min(sel.a.r, sel.b.r) && r1 <= Math.max(sel.a.r, sel.b.r) &&
+      c2 >= Math.min(sel.a.c, sel.b.c) && c1 <= Math.max(sel.a.c, sel.b.c);
+    return hit ? { backgroundColor: "#bfdbfe" } : undefined;
+  };
+
+  // Posisi sel dari koordinat mouse (akurat walau ada sel gabungan
+  // rowSpan/colSpan seperti nama mesin).
+  const posFromEvent = (e: React.MouseEvent) => {
+    const table = tableRef.current;
+    if (!table || !table.rows.length) return null;
+    let r = table.rows.length - 1;
+    for (let i = 0; i < table.rows.length; i++) {
+      const rect = table.rows[i].getBoundingClientRect();
+      if (e.clientY < rect.bottom) { r = i; break; }
     }
-    setMsg(`Tabel REPORT ${activeMenu === 'ISM' ? 'ISM' : 'SHIFT'} tersalin. Tinggal paste (Ctrl+V) ke Excel/Google Sheets.`);
+    const head = table.rows[0].cells;
+    let c = head.length - 1;
+    for (let i = 0; i < head.length; i++) {
+      const rect = head[i].getBoundingClientRect();
+      if (e.clientX < rect.right) { c = i; break; }
+    }
+    return { r, c };
+  };
+
+  const onTableMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    const pos = posFromEvent(e);
+    if (!pos) return;
+    if (e.shiftKey && sel) {
+      dragSelRef.current = { start: sel.a, active: true };
+      setSel({ a: sel.a, b: pos });
+      e.preventDefault();
+    } else {
+      dragSelRef.current = { start: pos, active: false };
+    }
+  };
+
+  const onTableMouseMove = (e: React.MouseEvent) => {
+    const drag = dragSelRef.current;
+    if (!drag || !(e.buttons & 1)) return;
+    const pos = posFromEvent(e);
+    if (!pos || (pos.r === drag.start.r && pos.c === drag.start.c)) return;
+    drag.active = true;
+    setSel({ a: drag.start, b: pos });
+    e.preventDefault();
+    window.getSelection()?.removeAllRanges();
+    const ae = document.activeElement as HTMLElement | null;
+    if (ae && ae.tagName === "INPUT" && tableRef.current?.contains(ae)) ae.blur();
+  };
+
+  const onTableMouseUp = () => {
+    const drag = dragSelRef.current;
+    dragSelRef.current = null;
+    if (drag?.active) {
+      // Fokus ke pembungkus tabel supaya Ctrl+C tertangkap handler
+      // salin, bukan menyalin teks di dalam input.
+      setTimeout(() => tableWrapRef.current?.focus(), 0);
+    } else {
+      setSel(null); // klik biasa: edit sel seperti semula
+    }
+  };
+
+  const onTableCopy = (e: React.ClipboardEvent) => {
+    if (!sel) return;
+    const ae = document.activeElement as HTMLInputElement | null;
+    if (ae && ae.tagName === "INPUT" && ae.selectionStart !== ae.selectionEnd) return;
+    const grid = buildVisibleGrid();
+    const r1 = Math.min(sel.a.r, sel.b.r), r2 = Math.max(sel.a.r, sel.b.r);
+    const c1 = Math.min(sel.a.c, sel.b.c), c2 = Math.max(sel.a.c, sel.b.c);
+    const clean = (v: string) => String(v ?? "").replace(/[\t\r\n]+/g, " ");
+    const tsv = grid.slice(r1, r2 + 1)
+      .map(row => row.slice(c1, c2 + 1).map(clean).join("\t"))
+      .join("\n");
+    e.clipboardData.setData("text/plain", tsv);
+    e.preventDefault();
+    setMsg(`${r2 - r1 + 1} baris x ${c2 - c1 + 1} kolom tersalin dari tabel. Tinggal paste (Ctrl+V) ke Excel/Google Sheets.`);
+  };
+
+  const onTableKeyDown = (e: React.KeyboardEvent) => {
+    const ae = document.activeElement as HTMLElement | null;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a" && ae?.tagName !== "INPUT") {
+      e.preventDefault();
+      const grid = buildVisibleGrid();
+      setSel({ a: { r: 0, c: 0 }, b: { r: grid.length - 1, c: gridCols - 1 } });
+    }
   };
 
   const downloadExcel = () => {
@@ -1407,15 +1521,8 @@ export default function App() {
           </div>
 
           <button
-            onClick={copyTable}
-            className="flex items-center gap-2 bg-[#385723] hover:bg-[#2c471c] text-white px-5 py-2.5 rounded-xl font-medium text-sm shadow transition ml-auto"
-          >
-            <Copy className="w-4 h-4" /> Salin Tabel
-          </button>
-
-          <button
             onClick={downloadExcel}
-            className="flex items-center gap-2 bg-[#2f5597] hover:bg-[#203764] text-white px-5 py-2.5 rounded-xl font-medium text-sm shadow transition"
+            className="flex items-center gap-2 bg-[#2f5597] hover:bg-[#203764] text-white px-5 py-2.5 rounded-xl font-medium text-sm shadow transition ml-auto"
           >
             <Download className="w-4 h-4" /> Download Excel (.xlsx)
           </button>
@@ -1438,39 +1545,55 @@ export default function App() {
             </span>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse bg-white text-xs sm:text-sm">
+          <p className="px-4 py-2 text-xs text-gray-600 bg-[#f4f8f0] border-b border-[#cfd8cc]">
+            Salin langsung dari tabel: <b>seret</b> untuk memilih sel/baris, lalu <b>Ctrl+C</b> dan paste ke Excel. Klik satu sel untuk mengedit, Shift+klik untuk memperluas pilihan.
+          </p>
+          <div
+            ref={tableWrapRef}
+            tabIndex={0}
+            onCopy={onTableCopy}
+            onKeyDown={onTableKeyDown}
+            className="overflow-x-auto outline-none"
+          >
+            <table
+              ref={tableRef}
+              onMouseDown={onTableMouseDown}
+              onMouseMove={onTableMouseMove}
+              onMouseUp={onTableMouseUp}
+              onMouseLeave={onTableMouseUp}
+              className="w-full border-collapse bg-white text-xs sm:text-sm"
+            >
               <thead>
                 <tr className="bg-[#70ad47] text-white">
-                  <th className="p-2 border border-gray-400 w-12 text-center">Baris</th>
-                  <th className="p-2 border border-gray-400 text-left">MESIN</th>
-                  {activeMenu === 'ISM' && <th className="p-2 border border-gray-400 text-center w-28">STATUS MESIN</th>}
-                  <th className="p-2 border border-gray-400 text-center">NO WO BY CSR</th>
-                  <th className="p-2 border border-gray-400 text-center">NO BATCH</th>
-                  <th className="p-2 border border-gray-400 text-center">{activeMenu === 'ISM' ? 'CEK BAUT (AWAL SHIFT / GANTI BATCH)' : 'ITEM'}</th>
-                  <th className="p-2 border border-gray-400 text-center">{activeMenu === 'ISM' ? 'STATUS REPORT PORTAL' : 'COUNTER'}</th>
-                  {activeMenu === 'SHIFT' && <th className="p-2 border border-gray-400 text-center">TOTAL RUNTIME</th>}
-                  {activeMenu === 'SHIFT' && <th className="p-2 border border-gray-400 text-center">JUMLAH BOX</th>}
+                  <th style={selStyle(0, 0)} className="p-2 border border-gray-400 w-12 text-center">Baris</th>
+                  <th style={selStyle(0, 1)} className="p-2 border border-gray-400 text-left">MESIN</th>
+                  {activeMenu === 'ISM' && <th style={selStyle(0, 2)} className="p-2 border border-gray-400 text-center w-28">STATUS MESIN</th>}
+                  <th style={selStyle(0, activeMenu === 'ISM' ? 3 : 2)} className="p-2 border border-gray-400 text-center">NO WO BY CSR</th>
+                  <th style={selStyle(0, activeMenu === 'ISM' ? 4 : 3)} className="p-2 border border-gray-400 text-center">NO BATCH</th>
+                  <th style={selStyle(0, activeMenu === 'ISM' ? 5 : 4)} className="p-2 border border-gray-400 text-center">{activeMenu === 'ISM' ? 'CEK BAUT (AWAL SHIFT / GANTI BATCH)' : 'ITEM'}</th>
+                  <th style={selStyle(0, activeMenu === 'ISM' ? 6 : 5)} className="p-2 border border-gray-400 text-center">{activeMenu === 'ISM' ? 'STATUS REPORT PORTAL' : 'COUNTER'}</th>
+                  {activeMenu === 'SHIFT' && <th style={selStyle(0, 6)} className="p-2 border border-gray-400 text-center">TOTAL RUNTIME</th>}
+                  {activeMenu === 'SHIFT' && <th style={selStyle(0, 7)} className="p-2 border border-gray-400 text-center">JUMLAH BOX</th>}
                 </tr>
               </thead>
               <tbody>
                 <tr className="bg-gray-50">
-                  <td className="p-2 border border-gray-300 text-center text-gray-500 font-mono">1</td>
-                  <td colSpan={activeMenu === 'ISM' ? 2 : 1} className="p-2 border border-gray-300 font-bold">TANGGAL</td>
-                  <td colSpan={activeMenu === 'ISM' ? 4 : 6} className="p-2 border border-gray-300 font-medium">{tanggal}</td>
+                  <td style={selStyle(1, 0)} className="p-2 border border-gray-300 text-center text-gray-500 font-mono">1</td>
+                  <td style={selStyle(1, 1, 1, activeMenu === 'ISM' ? 2 : 1)} colSpan={activeMenu === 'ISM' ? 2 : 1} className="p-2 border border-gray-300 font-bold">TANGGAL</td>
+                  <td style={selStyle(1, activeMenu === 'ISM' ? 3 : 2, 1, gridCols - 1)} colSpan={activeMenu === 'ISM' ? 4 : 6} className="p-2 border border-gray-300 font-medium">{tanggal}</td>
                 </tr>
                 <tr className="bg-gray-50">
-                  <td className="p-2 border border-gray-300 text-center text-gray-500 font-mono">2</td>
-                  <td colSpan={activeMenu === 'ISM' ? 2 : 1} className="p-2 border border-gray-300 font-bold">SHIFT</td>
-                  <td colSpan={activeMenu === 'ISM' ? 4 : 6} className="p-2 border border-gray-300 font-medium">{shift}</td>
+                  <td style={selStyle(2, 0)} className="p-2 border border-gray-300 text-center text-gray-500 font-mono">2</td>
+                  <td style={selStyle(2, 1, 2, activeMenu === 'ISM' ? 2 : 1)} colSpan={activeMenu === 'ISM' ? 2 : 1} className="p-2 border border-gray-300 font-bold">SHIFT</td>
+                  <td style={selStyle(2, activeMenu === 'ISM' ? 3 : 2, 2, gridCols - 1)} colSpan={activeMenu === 'ISM' ? 4 : 6} className="p-2 border border-gray-300 font-medium">{shift}</td>
                 </tr>
                 <tr className="bg-gray-50">
-                  <td className="p-2 border border-gray-300 text-center text-gray-500 font-mono">3</td>
-                  <td colSpan={activeMenu === 'ISM' ? 2 : 1} className="p-2 border border-gray-300 font-bold">PENANGGUNG JAWAB</td>
-                  <td colSpan={activeMenu === 'ISM' ? 4 : 6} className="p-2 border border-gray-300 font-medium">{pj}</td>
+                  <td style={selStyle(3, 0)} className="p-2 border border-gray-300 text-center text-gray-500 font-mono">3</td>
+                  <td style={selStyle(3, 1, 3, activeMenu === 'ISM' ? 2 : 1)} colSpan={activeMenu === 'ISM' ? 2 : 1} className="p-2 border border-gray-300 font-bold">PENANGGUNG JAWAB</td>
+                  <td style={selStyle(3, activeMenu === 'ISM' ? 3 : 2, 3, gridCols - 1)} colSpan={activeMenu === 'ISM' ? 4 : 6} className="p-2 border border-gray-300 font-medium">{pj}</td>
                 </tr>
                 <tr className="bg-gray-50">
-                  <td className="p-2 border border-gray-300 text-center text-gray-500 font-mono" colSpan={activeMenu === 'ISM' ? 7 : 8}></td>
+                  <td style={selStyle(4, 0, 4, gridCols - 1)} className="p-2 border border-gray-300 text-center text-gray-500 font-mono" colSpan={activeMenu === 'ISM' ? 7 : 8}></td>
                 </tr>
 
                 {BLOCKS.map((b, i) => {
@@ -1484,22 +1607,26 @@ export default function App() {
                     const woDisplay = activeMenu === 'SHIFT' ? getFourDigitWO(bt.wo) : bt.wo;
                     const cekCls = hasBatch ? (bt.cek ? "bg-[#e2efda]" : "bg-[#fde2e2]") : "";
                     const stCls = hasBatch ? ((activeMenu === 'ISM' ? bt.status : bt.counter) ? "bg-[#e2efda]" : "bg-[#fde2e2]") : "";
+                    const gr = gridRowOf(i, r);
+                    const cWo = activeMenu === 'ISM' ? 3 : 2;
 
                     return (
                       <tr key={`${i}-${r}`} className="hover:bg-gray-50 transition-colors">
-                        <td className="p-1.5 border border-gray-300 text-center text-gray-500 font-mono text-xs">
+                        <td style={selStyle(gr, 0)} className="p-1.5 border border-gray-300 text-center text-gray-500 font-mono text-xs">
                           {b.start + r}
                         </td>
                         {r === 0 && (
                           <>
-                            <td 
+                            <td
+                              style={selStyle(gr, 1, gr + rows - 1, 1)}
                               rowSpan={rows} 
                               className="p-2 border border-gray-300 font-bold bg-[#e2efda] text-[#2f5597] text-center align-middle"
                             >
                               {b.name}
                             </td>
                             {activeMenu === 'ISM' && (
-                              <td 
+                              <td
+                                style={selStyle(gr, 2, gr + rows - 1, 2)}
                                 rowSpan={rows} 
                                 className={`p-2 border border-gray-300 font-bold text-center align-middle ${status === "ON" ? "bg-emerald-100 text-emerald-800" : "bg-gray-200 text-gray-600"}`}
                               >
@@ -1508,7 +1635,7 @@ export default function App() {
                             )}
                           </>
                         )}
-                        <td className="p-1 border border-gray-300">
+                        <td style={selStyle(gr, cWo)} className="p-1 border border-gray-300">
                           <input 
                             type="text" 
                             value={woDisplay} 
@@ -1517,7 +1644,7 @@ export default function App() {
                             className="w-full p-1 text-center bg-transparent outline-none focus:bg-white rounded"
                           />
                         </td>
-                        <td className="p-1 border border-gray-300">
+                        <td style={selStyle(gr, cWo + 1)} className="p-1 border border-gray-300">
                           <input 
                             type="text" 
                             value={bt.batch} 
@@ -1526,7 +1653,7 @@ export default function App() {
                             className="w-full p-1 text-center bg-transparent outline-none focus:bg-white rounded font-mono text-xs"
                           />
                         </td>
-                        <td className={`p-1 border border-gray-300 ${cekCls}`}>
+                        <td style={selStyle(gr, cWo + 2)} className={`p-1 border border-gray-300 ${cekCls}`}>
                           <input 
                             type="text" 
                             value={activeMenu === 'SHIFT' ? bt.item : bt.cek} 
@@ -1535,7 +1662,7 @@ export default function App() {
                             className="w-full p-1 text-center bg-transparent outline-none focus:bg-white rounded text-xs"
                           />
                         </td>
-                        <td className={`p-1 border border-gray-300 ${stCls}`}>
+                        <td style={selStyle(gr, cWo + 3)} className={`p-1 border border-gray-300 ${stCls}`}>
                           <input 
                             type="text" 
                             value={activeMenu === 'ISM' ? bt.status : bt.counter} 
@@ -1545,12 +1672,12 @@ export default function App() {
                           />
                         </td>
                         {activeMenu === 'SHIFT' && (
-                          <td className="p-1.5 border border-gray-300 bg-gray-50 text-center text-xs font-medium text-gray-700">
+                          <td style={selStyle(gr, 6)} className="p-1.5 border border-gray-300 bg-gray-50 text-center text-xs font-medium text-gray-700">
                             {displayRuntime(b.name, bt)}
                           </td>
                         )}
                         {activeMenu === 'SHIFT' && (
-                          <td className="p-1 border border-gray-300">
+                          <td style={selStyle(gr, 7)} className="p-1 border border-gray-300">
                             <input
                               type="text"
                               value={b.name === "PACKING TABLET SWEETENER" ? (bt.jumlahBox || "") : ""}
