@@ -48,20 +48,22 @@ const BLOCKS_BASE: MachineBlock[] = [];
   BLOCKS_BASE.push({ name: "10 LINE 2", start: 101, slots: 5 });
   BLOCKS_BASE.push({ name: "10 LINE 3", start: 106, slots: 5 });
   BLOCKS_BASE.push({ name: "10 LINE 4", start: 111, slots: 5 });
-  BLOCKS_BASE.push({ name: "10 Line OMAG", start: 116, slots: 7 });
 })();
 
-// REPORT ISM: Packing OMAG + blok pendingan seperti semula.
+// REPORT ISM: 10 Line OMAG, Packing OMAG + blok pendingan seperti semula.
 const BLOCKS_ISM: MachineBlock[] = [
   ...BLOCKS_BASE,
+  { name: "10 Line OMAG", start: 116, slots: 7 },
   { name: "Packing OMAG", start: 123, slots: 5 },
   { name: "Packing OMAG", start: 128, slots: 14, defaultStatus: "Pendingan " },
 ];
 
-// REPORT SHIFT (30 Des 2026): di bawah 10 Line OMAG tambah blok mesin
-// format baris/kolom sama, Packing OMAG cukup 1 blok.
+// REPORT SHIFT (30 Des 2026): deskripsi OMAG kapital "10 LINE OMAG",
+// di bawahnya tambah blok mesin format baris/kolom sama,
+// Packing OMAG cukup 1 blok.
 const BLOCKS_SHIFT: MachineBlock[] = [
   ...BLOCKS_BASE,
+  { name: "10 LINE OMAG", start: 116, slots: 7 },
   { name: "FORMING KORSCH", start: 123, slots: 5 },
   { name: "FORMING JCMCO", start: 128, slots: 5 },
   { name: "PACKING TABLET SWEETENER", start: 133, slots: 5 },
@@ -90,11 +92,11 @@ export default function App() {
   const BLOCKS = activeMenu === 'SHIFT' ? BLOCKS_SHIFT : BLOCKS_ISM;
   const lastMenuRef = useRef<'ISM' | 'SHIFT' | null>(null);
   const chooseMenu = (menu: 'ISM' | 'SHIFT' | null) => {
-    // Blok setelah 10 Line OMAG beda antara ISM dan SHIFT: kosongkan
+    // Blok setelah OMAG beda antara ISM dan SHIFT: kosongkan
     // ekornya saat pindah laporan supaya data tidak tertukar blok.
     if (menu && lastMenuRef.current && menu !== lastMenuRef.current) {
       const cleared = stateRef.current.map((block, i) =>
-        i >= BLOCKS_BASE.length ? { batches: [] } : block);
+        i > BLOCKS_BASE.length ? { batches: [] } : block);
       stateRef.current = cleared;
       setState(cleared);
     }
@@ -157,7 +159,7 @@ export default function App() {
     if (/sortir/i.test(str)) return "SORTIR";
     if (/print/i.test(str)) return "PRINT MANUAL";
     if (/omag/i.test(str) && /packing/i.test(str)) return activeMenu === 'SHIFT' ? "PACKING OMAG" : "Packing OMAG";
-    if (/omag/i.test(str)) return "10 Line OMAG";
+    if (/omag/i.test(str)) return activeMenu === 'SHIFT' ? "10 LINE OMAG" : "10 Line OMAG";
     return str.toUpperCase();
   };
 
@@ -489,9 +491,14 @@ export default function App() {
       const wb = XLSX.read(buf, { type: "array", cellDates: true });
       const map: Record<string, string> = {};
       let rows = 0;
+      // Ifan (30 Des 2026): FORMING KORSCH, PACKING TABLET SWEETENER, dan
+      // PACKING OMAG di REPORT SHIFT diisi dari ISM_Proper langsung:
+      // NO WO = No. WO, NO BATCH = No Batch, ITEM = Nama Produk.
+      const properBlocks = ["FORMING KORSCH", "PACKING TABLET SWEETENER", "PACKING OMAG"];
+      const properRows: Record<string, { wo: string; batch: string; item: string }[]> = {};
       wb.SheetNames.forEach(sn => {
         const data = XLSX.utils.sheet_to_json<any[]>(wb.Sheets[sn], { header: 1, raw: true, defval: "" });
-        let headerIdx = -1, batchCol = -1, woCol = -1, runtimeCol = -1, mesinCol = -1;
+        let headerIdx = -1, batchCol = -1, woCol = -1, runtimeCol = -1, mesinCol = -1, produkCol = -1;
         for (let i = 0; i < data.length; i++) {
           const cells = (data[i] || []).map(normalizeHeaderCell);
           let r = cells.findIndex(c => c === "total runtime");
@@ -499,15 +506,28 @@ export default function App() {
           const b = cells.findIndex(c => c.includes("batch"));
           const w = cells.findIndex(c => c === "no wo" || c === "no wo by csr" || c.includes("wo"));
           const mc = cells.findIndex(c => c.includes("mesin") || c.includes("machine"));
-          if (r >= 0 && (b >= 0 || w >= 0)) { headerIdx = i; runtimeCol = r; batchCol = b; woCol = w; mesinCol = mc; break; }
+          const pc = cells.findIndex(c => c === "nama produk" || c.includes("nama produk") || c === "produk" || c === "item");
+          if ((r >= 0 || pc >= 0) && (b >= 0 || w >= 0)) { headerIdx = i; runtimeCol = r; batchCol = b; woCol = w; mesinCol = mc; produkCol = pc; break; }
         }
         if (headerIdx < 0) return;
         data.slice(headerIdx + 1).forEach(row => {
-          const runtime = formatRuntime(row[runtimeCol]);
+          const wo = woCol >= 0 ? String(row[woCol] ?? "").trim() : "";
+          const batch = batchCol >= 0 ? String(row[batchCol] ?? "").trim() : "";
+          const item = produkCol >= 0 ? String(row[produkCol] ?? "").trim() : "";
+          const mesin = mesinCol >= 0 ? String(row[mesinCol] ?? "").trim() : "";
+          const blockName = mapMesinCSR(mesin || sn);
+          if (properBlocks.includes(blockName) && (wo || batch)) {
+            if (!properRows[blockName]) properRows[blockName] = [];
+            const list = properRows[blockName];
+            const dup = list.findIndex(x => x.wo === wo && x.batch === batch);
+            if (dup >= 0) list[dup] = { wo, batch, item };
+            else list.push({ wo, batch, item });
+          }
+          const runtime = runtimeCol >= 0 ? formatRuntime(row[runtimeCol]) : "";
           if (!runtime) return;
-          const batchKey = batchCol >= 0 ? normalizeBatchKey(row[batchCol]) : "";
-          const woKey = woCol >= 0 ? normalizeWO(row[woCol]) : "";
-          const group = runtimeGroup(mesinCol >= 0 ? String(row[mesinCol] ?? "") : sn);
+          const batchKey = normalizeBatchKey(batch);
+          const woKey = normalizeWO(wo);
+          const group = runtimeGroup(mesin || sn);
           if (batchKey && group) map[batchKey + "|" + group] = runtime;
           else if (batchKey) map[batchKey] = runtime;
           if (woKey) { map["WO:" + woKey] = runtime; map["WO:" + getFourDigitWO(woKey)] = runtime; }
@@ -516,16 +536,40 @@ export default function App() {
       });
       runtimeMapRef.current = map;
       let filled = 0;
-      const updatedState = stateRef.current.map((block, bi) => ({
-        batches: block.batches.map(bt => {
-          const runtime = runtimeFor(bt.batch, bt.wo, BLOCKS[bi].name);
-          if (runtime && !String(bt.counter || "").trim()) filled++;
-          return { ...bt, runtime };
-        }),
-      }));
+      let properFilled = 0;
+      const updatedState = stateRef.current.map((block, bi) => {
+        const blockName = BLOCKS[bi]?.name || "";
+        // Blok proper: ganti isi blok dengan baris ISM_Proper terbaru
+        // (maksimal sejumlah slot blok), counter/runtime tetap dicocokkan.
+        if (activeMenu === 'SHIFT' && properRows[blockName]?.length) {
+          const picked = properRows[blockName].slice(-BLOCKS[bi].slots);
+          properFilled += picked.length;
+          return {
+            batches: picked.map(x => ({
+              wo: x.wo,
+              batch: x.batch,
+              item: x.item,
+              cek: x.item,
+              status: "",
+              counter: counterMapRef.current[normalizeBatchKey(x.batch)] || "",
+              runtime: runtimeFor(x.batch, x.wo, blockName),
+              ket: "",
+              isCarryOver: false,
+            })),
+          };
+        }
+        return {
+          batches: block.batches.map(bt => {
+            const runtime = runtimeFor(bt.batch, bt.wo, blockName);
+            if (runtime && !String(bt.counter || "").trim()) filled++;
+            return { ...bt, runtime };
+          }),
+        };
+      });
       stateRef.current = updatedState;
       setState(updatedState);
-      addMsg(`Runtime ISM_Proper terbaca: ${rows} baris, ${filled} batch tanpa counter terisi runtime-nya.`);
+      addMsg(`Runtime ISM_Proper terbaca: ${rows} baris, ${filled} batch tanpa counter terisi runtime-nya.` +
+        (properFilled ? ` FORMING KORSCH/PACKING TABLET SWEETENER/PACKING OMAG terisi ${properFilled} baris dari ISM_Proper (No. WO, No Batch, Nama Produk).` : ""));
       return true;
     } catch (e: any) {
       addMsg(`Tarik runtime ISM_Proper gagal: ${e.message}`);
