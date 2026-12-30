@@ -940,11 +940,19 @@ export default function App() {
             hasData ? bt.status : ""
           ];
         } else {
+          // Ifan (30 Des 2026): khusus PACKING TABLET SWEETENER dan
+          // PACKING OMAG, tambahkan 2 kolom kosong setelah Counter
+          // (sebelum TOTAL RUNTIME) pada download Excel.
+          const extraEmptyCols =
+            b.name === "PACKING TABLET SWEETENER" || b.name === "PACKING OMAG"
+              ? ["", ""]
+              : [];
           aoa[b.start + r - 1] = [
             r === 0 ? b.name : "",
             woDisplay,
             hasData ? bt.batch : "",
             hasData ? bt.item : "",
+            ...extraEmptyCols,
             hasData ? displayRuntime(b.name, bt) : ""
           ];
         }
@@ -961,7 +969,7 @@ export default function App() {
     } else {
       ws["!cols"] = [
         { wch: 24.08 }, { wch: 19.5 }, { wch: 13.86 }, { wch: 35 },
-        { wch: 18 }
+        { wch: 18 }, { wch: 18 }, { wch: 18 }
       ];
     }
 
