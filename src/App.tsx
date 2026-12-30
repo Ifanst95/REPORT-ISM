@@ -220,9 +220,19 @@ export default function App() {
     return hours % 1 === 0 ? String(hours) : hours.toFixed(2);
   };
 
+  // Ifan (30 Des 2026): satuan runtime FORMING KORSCH khusus menit,
+  // mesin lain tetap jam desimal.
+  const formatRuntimeMinutes = (raw: any): string => {
+    const hours = parseFloat(formatRuntime(raw));
+    if (isNaN(hours) || hours <= 0) return "";
+    const minutes = hours * 60;
+    return minutes % 1 === 0 ? String(minutes) : minutes.toFixed(2);
+  };
+
   // TOTAL RUNTIME: ada counter -> hitung dari counter. Tidak ada counter
   // dari Infoshift Fillpack -> counter kosong, runtime dari ISM_Proper.
   const displayRuntime = (machineName: string, bt: BatchItem): string => {
+    if (machineName === "FORMING KORSCH") return bt.runtime || "";
     if (String(bt.counter || "").trim()) {
       const calc = calcTotalRuntime(machineName, bt.counter);
       if (calc) return calc;
@@ -244,10 +254,11 @@ export default function App() {
     const batchKey = normalizeBatchKey(batch);
     const group = runtimeGroup(machineName);
     const woKey = normalizeWO(wo);
-    return (group && runtimeMapRef.current[batchKey + "|" + group]) ||
+    const found = (group && runtimeMapRef.current[batchKey + "|" + group]) ||
       runtimeMapRef.current[batchKey] ||
       runtimeMapRef.current["WO:" + woKey] ||
       runtimeMapRef.current["WO:" + getFourDigitWO(woKey)] || "";
+    return machineName === "FORMING KORSCH" && found ? formatRuntimeMinutes(found) : found;
   };
 
   const parseCSV = (text: string): string[][] => {
@@ -500,10 +511,10 @@ export default function App() {
       // PACKING OMAG di REPORT SHIFT diisi dari ISM_Proper langsung:
       // NO WO = No. WO, NO BATCH = No Batch, ITEM = Nama Produk.
       const properBlocks = ["FORMING KORSCH", "PACKING TABLET SWEETENER", "PACKING OMAG"];
-      const properRows: Record<string, { wo: string; batch: string; item: string }[]> = {};
+      const properRows: Record<string, { wo: string; batch: string; item: string; runtimeMin: string }[]> = {};
       wb.SheetNames.forEach(sn => {
         const data = XLSX.utils.sheet_to_json<any[]>(wb.Sheets[sn], { header: 1, raw: true, defval: "" });
-        let headerIdx = -1, batchCol = -1, woCol = -1, runtimeCol = -1, mesinCol = -1, produkCol = -1;
+        let headerIdx = -1, batchCol = -1, woCol = -1, runtimeCol = -1, mesinCol = -1, produkCol = -1, sheetCol = -1, tanggalCol = -1, shiftCol = -1;
         for (let i = 0; i < data.length; i++) {
           const cells = (data[i] || []).map(normalizeHeaderCell);
           let r = cells.findIndex(c => c === "total runtime");
@@ -512,7 +523,10 @@ export default function App() {
           const w = cells.findIndex(c => c === "no wo" || c === "no wo by csr" || c.includes("wo"));
           const mc = cells.findIndex(c => c.includes("mesin") || c.includes("machine"));
           const pc = cells.findIndex(c => c === "nama produk" || c.includes("nama produk") || c === "produk" || c === "item");
-          if ((r >= 0 || pc >= 0) && (b >= 0 || w >= 0)) { headerIdx = i; runtimeCol = r; batchCol = b; woCol = w; mesinCol = mc; produkCol = pc; break; }
+          const sc = cells.findIndex(c => c === "sheet");
+          const tc = cells.findIndex(c => c === "tanggal" || c === "date" || c === "tgl" || c.includes("tanggal"));
+          const shc = cells.findIndex(c => c === "shift" || c.split(" ").includes("shift"));
+          if ((r >= 0 || pc >= 0) && (b >= 0 || w >= 0)) { headerIdx = i; runtimeCol = r; batchCol = b; woCol = w; mesinCol = mc; produkCol = pc; sheetCol = sc; tanggalCol = tc; shiftCol = shc; break; }
         }
         if (headerIdx < 0) return;
         data.slice(headerIdx + 1).forEach(row => {
@@ -520,14 +534,38 @@ export default function App() {
           const batch = batchCol >= 0 ? String(row[batchCol] ?? "").trim() : "";
           const item = produkCol >= 0 ? String(row[produkCol] ?? "").trim() : "";
           const mesin = mesinCol >= 0 ? String(row[mesinCol] ?? "").trim() : "";
+          const sheetName = sheetCol >= 0 ? String(row[sheetCol] ?? "").trim() : "";
+          const rowTanggalRaw = tanggalCol >= 0 ? row[tanggalCol] : "";
+          const rowShift = shiftCol >= 0 ? String(row[shiftCol] ?? "").trim() : "";
           const blockName = mapMesinCSR(mesin || sn);
           // Kode sheet CPF_/CPP_ bukan nama mesin blok proper.
           if (properBlocks.includes(blockName) && !/^(cpf|cpp)[_ ]/i.test(mesin || sn) && (wo || batch)) {
-            if (!properRows[blockName]) properRows[blockName] = [];
-            const list = properRows[blockName];
-            const dup = list.findIndex(x => x.wo === wo && x.batch === batch);
-            if (dup >= 0) list[dup] = { wo, batch, item };
-            else list.push({ wo, batch, item });
+            // Ifan (30 Des 2026): FORMING KORSCH memakai sheet CPT_Forming
+            // di ISM_Proper, disesuaikan dengan shift serta isian di web
+            // (tanggal + shift yang dipilih), termasuk runtime satuan menit.
+            // Mirror lama tanpa kolom Sheet/Tanggal/Shift tetap diterima
+            // sampai sinkronisasi berikutnya membawa kolom itu.
+            let accept = true;
+            if (blockName === "FORMING KORSCH") {
+              if (sheetName && !/^cpt[_ ]?forming$/i.test(sheetName)) accept = false;
+              if (accept && rowShift) {
+                const shNum = rowShift.match(/\d+/);
+                if (!shNum || Number(shNum[0]) !== Number(shift)) accept = false;
+              }
+              if (accept && rowTanggalRaw !== "" && rowTanggalRaw !== null && rowTanggalRaw !== undefined) {
+                const d = parseJamPasang(rowTanggalRaw);
+                const p = tanggal.split("-").map(Number);
+                if (d && (d.getFullYear() !== p[0] || d.getMonth() + 1 !== p[1] || d.getDate() !== p[2])) accept = false;
+              }
+            }
+            if (accept) {
+              if (!properRows[blockName]) properRows[blockName] = [];
+              const list = properRows[blockName];
+              const entry = { wo, batch, item, runtimeMin: blockName === "FORMING KORSCH" && runtimeCol >= 0 ? formatRuntimeMinutes(row[runtimeCol]) : "" };
+              const dup = list.findIndex(x => x.wo === wo && x.batch === batch);
+              if (dup >= 0) list[dup] = entry;
+              else list.push(entry);
+            }
           }
           const runtime = runtimeCol >= 0 ? formatRuntime(row[runtimeCol]) : "";
           if (!runtime) return;
@@ -558,7 +596,7 @@ export default function App() {
               cek: x.item,
               status: "",
               counter: counterMapRef.current[normalizeBatchKey(x.batch)] || "",
-              runtime: runtimeFor(x.batch, x.wo, blockName),
+              runtime: x.runtimeMin || runtimeFor(x.batch, x.wo, blockName),
               ket: "",
               isCarryOver: false,
             })),
