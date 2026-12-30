@@ -232,8 +232,8 @@ export default function App() {
   };
 
   // Ifan (30 Des 2026): satuan runtime FORMING KORSCH khusus menit;
-  // TOTAL RUNTIME PACKING TABLET SWEETENER diisi Jumlah Box Packing
-  // ISM_Proper CPP_TABLET apa adanya, dibulatkan di displayRuntime.
+  // TOTAL RUNTIME PACKING TABLET SWEETENER dari Durasi (Runtime)
+  // ISM_Proper CPP_TABLET per No. WO/shift, dibulatkan di displayRuntime.
   // Keduanya tidak dihitung dari counter.
   const isRuntimeMinutesBlock = (machineName: string): boolean =>
     machineName === "FORMING KORSCH" || machineName === "PACKING TABLET SWEETENER";
@@ -329,7 +329,17 @@ export default function App() {
     // Ifan (30 Des 2026): Runtime PACKING TABLET SWEETENER dan
     // PACKING OMAG tarikan per No WO / No BATCH dari ISM_Proper,
     // dibulatkan tanpa koma di displayRuntime (tidak dibagi 60).
-    if (machineName === "PACKING TABLET SWEETENER" || machineName === "PACKING OMAG") {
+    if (machineName === "PACKING TABLET SWEETENER") {
+      // Per shift saja, jangan per hari/per WO: TOTAL RUNTIME =
+      // Durasi (Runtime) CPP_TABLET baris tanggal+shift terpilih,
+      // kunci WO+BATCH baris itu, tanpa cadangan WO-saja/BATCH-saja.
+      const wk = normalizeWO(wo), bk = normalizeBatchKey(batch);
+      if (!wk || !bk) return "";
+      return packingTabletCounterFor(wo, batch) ||
+        runtimeMapRef.current[`PACK:${machineName}|WO:${wk}|BATCH:${bk}`] ||
+        runtimeMapRef.current[`PACK:${machineName}|WO:${getFourDigitWO(wk)}|BATCH:${bk}`] || "";
+    }
+    if (machineName === "PACKING OMAG") {
       const wk = normalizeWO(wo), bk = normalizeBatchKey(batch);
       return runtimeMapRef.current[`PACK:${machineName}|WO:${wk}|BATCH:${bk}`] ||
         runtimeMapRef.current[`PACK:${machineName}|WO:${getFourDigitWO(wk)}|BATCH:${bk}`] ||
@@ -355,13 +365,16 @@ export default function App() {
   // Ifan (30 Des 2026): COUNTER PACKING TABLET SWEETENER tarikan dari
   // ISM_Proper kolom Durasi (Runtime) sheet CPP_TABLET, dicocokkan
   // WO BY CSR di web dengan No. WO di ISM_Proper (termasuk format
-  // 4 digit). Durasi per baris kegiatan dijumlahkan per No. WO pada
-  // tanggal+shift terpilih, satuan menit, dibulatkan tanpa koma.
-  const packingTabletCounterFor = (wo: string): string => {
-    const wk = normalizeWO(wo);
-    if (!wk) return "";
-    return runtimeMapRef.current[`PACKCOUNTER:WO:${wk}`] ||
-      runtimeMapRef.current[`PACKCOUNTER:WO:${getFourDigitWO(wk)}`] || "";
+  // 4 digit). Dibaca per shift saja, jangan per hari atau per WO:
+  // hanya baris CPP_TABLET tanggal+shift terpilih yang masuk peta,
+  // kuncinya WO+BATCH baris shift itu (WO yang sama dengan batch
+  // lain pada shift yang sama tidak ikut terjumlah), satuan menit,
+  // dibulatkan tanpa koma.
+  const packingTabletCounterFor = (wo: string, batch: string): string => {
+    const wk = normalizeWO(wo), bk = normalizeBatchKey(batch);
+    if (!wk || !bk) return "";
+    return runtimeMapRef.current[`PACKCOUNTER:WO:${wk}|BATCH:${bk}`] ||
+      runtimeMapRef.current[`PACKCOUNTER:WO:${getFourDigitWO(wk)}|BATCH:${bk}`] || "";
   };
 
   const parseCSV = (text: string): string[][] => {
@@ -627,8 +640,10 @@ export default function App() {
       const cpfDetailWO = new Set<string>();
       const packingDetailWO = new Set<string>();
       const packingRuntimeRows: { block: string; wo: string; batch: string; value: number; dated: boolean }[] = [];
-      // COUNTER PACKING TABLET = Durasi (Runtime) CPP_TABLET per No. WO.
-      const packingTabletCounterRows: { wo: string; minutes: number; dated: boolean }[] = [];
+      // COUNTER PACKING TABLET = Durasi (Runtime) CPP_TABLET baris
+      // tanggal+shift terpilih saja, kunci WO+BATCH (per shift,
+      // bukan per hari/per WO).
+      const packingTabletCounterRows: { wo: string; batch: string; minutes: number }[] = [];
       const cpfRuntimeRows: { sheet: string; wo: string; runtime: string; dated: boolean }[] = [];
       const cpfDateShiftMatch = (rowTanggalRaw: any, rowShift: string): boolean => {
         const shNum = String(rowShift || "").match(/\d+/);
@@ -659,8 +674,8 @@ export default function App() {
           // PACKING TABLET SWEETENER sekarang dari Durasi (Runtime)
           // CPP_TABLET per No. WO (lihat packingTabletCounterRows).
           const sdc = cells.findIndex(c => c === "jumlah sdm" || c.split(" ").includes("sdm"));
-          // Ifan (30 Des 2026): TOTAL RUNTIME PACKING TABLET SWEETENER
-          // diisi Jumlah Box Packing dari ISM_Proper sheet CPP_TABLET.
+          // Jumlah Box Packing: TOTAL RUNTIME PACKING OMAG. TOTAL
+          // RUNTIME PACKING TABLET dari Durasi (Runtime) CPP_TABLET.
           const bxc = cells.findIndex(c => c === "jumlah box packing" || (c.split(" ").includes("box") && c.split(" ").includes("packing")));
           if ((r >= 0 || pc >= 0) && (b >= 0 || w >= 0)) { headerIdx = i; runtimeCol = r; batchCol = b; woCol = w; mesinCol = mc; produkCol = pc; sheetCol = sc; tanggalCol = tc; shiftCol = shc; sdmCol = sdc; boxCol = bxc; break; }
         }
@@ -720,11 +735,11 @@ export default function App() {
             cpfDetailWO.add(`${cpfSheetRow}|${normalizeWO(wo)}`);
             cpfDetailWO.add(`${cpfSheetRow}|${getFourDigitWO(normalizeWO(wo))}`);
           }
-          // Runtime packing per No WO/No BATCH: TABLET dari Jumlah Box
-          // Packing CPP_TABLET; OMAG dari Jumlah Box Packing CPP OMAG_V2.
-          // Bila Jumlah Box Packing belum terisi di ISM_Proper, cadangan
-          // Durasi (Runtime) dalam menit supaya TOTAL RUNTIME tetap
-          // tertarik per No WO/No BATCH (mis. FNQL18XB 30 Des shift 1).
+          // Runtime packing per No WO/No BATCH: TABLET dari Durasi
+          // (Runtime) CPP_TABLET dalam menit (Ifan 30 Des 2026),
+          // dicocokkan WO BY CSR (web) = No. WO (ISM_Proper) pada
+          // tanggal+shift terpilih; OMAG dari Jumlah Box Packing
+          // CPP OMAG_V2, cadangan Durasi (Runtime) dalam menit.
           const packingBlock = /^cpp[_ ]?tablet$/i.test(sheetName) ? "PACKING TABLET SWEETENER"
             : /^cpp[_ ]?omag[_ ]?v2$/i.test(sheetName) ? "PACKING OMAG" : "";
           if (packingBlock && (wo || batch)) {
@@ -736,13 +751,20 @@ export default function App() {
             const boxRaw2 = boxCol >= 0 ? row[boxCol] : "";
             const boxNum2 = boxRaw2 === null || boxRaw2 === undefined || String(boxRaw2).trim() === "" ? NaN : Number(String(boxRaw2).replace(",", "."));
             const minVal = runtimeCol >= 0 ? parseFloat(formatRuntimeMinutes(row[runtimeCol])) : NaN;
-            const value = !isNaN(boxNum2) ? boxNum2 : minVal;
-            if (!isNaN(value) && value > 0) packingRuntimeRows.push({ block: packingBlock, wo: normalizeWO(wo), batch: normalizeBatchKey(batch), value, dated });
+            const value = packingBlock === "PACKING TABLET SWEETENER" ? minVal : (!isNaN(boxNum2) ? boxNum2 : minVal);
+            // PACKING TABLET SWEETENER per shift saja (Ifan 30 Des
+            // 2026): baris CPP_TABLET yang tanggal+shift-nya tidak
+            // sama dengan isian web tidak masuk sama sekali, termasuk
+            // baris ringkasan tanpa tanggal/shift (itu total per
+            // WO/per hari, bukan per shift).
+            const tabletPerShift = packingBlock !== "PACKING TABLET SWEETENER" || dated;
+            if (tabletPerShift && !isNaN(value) && value > 0) packingRuntimeRows.push({ block: packingBlock, wo: normalizeWO(wo), batch: normalizeBatchKey(batch), value, dated });
             // COUNTER PACKING TABLET = Durasi (Runtime) CPP_TABLET
             // (mirror membawa jumlah Durasi per batch+tanggal+shift di
-            // kolom runtime), dicocokkan per No. WO.
-            if (packingBlock === "PACKING TABLET SWEETENER" && wo && !isNaN(minVal) && minVal > 0) {
-              packingTabletCounterRows.push({ wo: normalizeWO(wo), minutes: minVal, dated });
+            // kolom runtime), hanya baris tanggal+shift terpilih,
+            // kunci WO+BATCH baris itu.
+            if (packingBlock === "PACKING TABLET SWEETENER" && dated && wo && batch && !isNaN(minVal) && minVal > 0) {
+              packingTabletCounterRows.push({ wo: normalizeWO(wo), batch: normalizeBatchKey(batch), minutes: minVal });
             }
           }
           const runtime = runtimeCol >= 0 ? formatRuntime(row[runtimeCol]) : "";
@@ -757,6 +779,10 @@ export default function App() {
             cpfRuntimeRows.push({ sheet: cpfSheetRow, wo: woKey, runtime, dated: cpfDateShiftMatch(rowTanggalRaw, rowShift) });
             return;
           }
+          // Baris CPP_TABLET tidak masuk peta runtime generik per
+          // batch/WO: PACKING TABLET SWEETENER hanya dibaca per
+          // shift lewat kunci WO+BATCH di atas.
+          if (/^cpp[_ ]?tablet$/i.test(sheetName)) return;
           const group = runtimeGroup(mesin || sn);
           if (batchKey && group) map[batchKey + "|" + group] = runtime;
           else if (batchKey) map[batchKey] = runtime;
@@ -785,22 +811,31 @@ export default function App() {
           map[key] = String((isNaN(prev) ? 0 : prev) + r.value);
         };
         if (r.wo && r.batch) addPack(`PACK:${r.block}|WO:${r.wo}|BATCH:${r.batch}`);
-        if (r.wo) addPack(`PACK:${r.block}|WO:${r.wo}`);
-        if (r.batch) addPack(`PACK:${r.block}|BATCH:${r.batch}`);
+        // PACKING TABLET SWEETENER per shift saja: tanpa kunci
+        // WO-saja/BATCH-saja, supaya batch lain dengan WO yang sama
+        // pada shift itu (atau batch sama di shift lain) tidak
+        // ikut terjumlah ke baris ini.
+        if (r.block !== "PACKING TABLET SWEETENER") {
+          if (r.wo) addPack(`PACK:${r.block}|WO:${r.wo}`);
+          if (r.batch) addPack(`PACK:${r.block}|BATCH:${r.batch}`);
+        }
         rows++;
       });
-      // COUNTER PACKING TABLET: jumlah Durasi (Runtime) per No. WO,
-      // hanya tanggal+shift terpilih (baris ringkasan tanpa tanggal
-      // diterima bila No. WO-nya ada di baris detail tanggal+shift).
+      // COUNTER PACKING TABLET: Durasi (Runtime) baris CPP_TABLET
+      // tanggal+shift terpilih saja, kunci WO+BATCH baris shift itu
+      // (bukan jumlah per WO, bukan total per hari).
       const counterTotals: Record<string, number> = {};
       packingTabletCounterRows.forEach(r => {
-        if (!r.dated && !packingDetailWO.has(`PACKING TABLET SWEETENER|${r.wo}`) && !packingDetailWO.has(`PACKING TABLET SWEETENER|${getFourDigitWO(r.wo)}`)) return;
-        counterTotals[r.wo] = (counterTotals[r.wo] || 0) + r.minutes;
+        const key = `WO:${r.wo}|BATCH:${r.batch}`;
+        counterTotals[key] = (counterTotals[key] || 0) + r.minutes;
         const four = getFourDigitWO(r.wo);
-        if (four !== r.wo) counterTotals[four] = (counterTotals[four] || 0) + r.minutes;
+        if (four !== r.wo) {
+          const key4 = `WO:${four}|BATCH:${r.batch}`;
+          counterTotals[key4] = (counterTotals[key4] || 0) + r.minutes;
+        }
       });
-      Object.entries(counterTotals).forEach(([woKey, minutes]) => {
-        map[`PACKCOUNTER:WO:${woKey}`] = roundRuntime(String(minutes));
+      Object.entries(counterTotals).forEach(([key, minutes]) => {
+        map[`PACKCOUNTER:${key}`] = roundRuntime(String(minutes));
       });
       runtimeMapRef.current = map;
       let filled = 0;
@@ -822,15 +857,23 @@ export default function App() {
               // COUNTER PACKING TABLET = Durasi (Runtime) CPP_TABLET
               // dicocokkan WO BY CSR = No. WO ISM_Proper; PACKING OMAG
               // tetap Jumlah_SDM; blok proper lain counter Infoshift.
-              counter: blockName === "PACKING TABLET SWEETENER" ? (packingTabletCounterFor(x.wo) || roundRuntime(x.runtimeMin)) : blockName === "PACKING OMAG" ? x.jumlahSdm : (counterMapRef.current[normalizeBatchKey(x.batch)] || ""),
-              // TOTAL RUNTIME packing tarikan per No WO/No BATCH dari
-              // sheet-nya (Jumlah Box Packing, cadangan Durasi menit),
-              // dibulatkan di displayRuntime (tidak dibagi 60).
-              runtime: (blockName === "PACKING TABLET SWEETENER" || blockName === "PACKING OMAG") ? (runtimeFor(x.batch, x.wo, blockName) || x.jumlahBoxPacking || x.runtimeMin) : (x.runtimeMin || (isRuntimeMinutesBlock(blockName) ? "" : runtimeFor(x.batch, x.wo, blockName))),
+              counter: blockName === "PACKING TABLET SWEETENER" ? (packingTabletCounterFor(x.wo, x.batch) || roundRuntime(x.runtimeMin)) : blockName === "PACKING OMAG" ? x.jumlahSdm : (counterMapRef.current[normalizeBatchKey(x.batch)] || ""),
+              // TOTAL RUNTIME PACKING TABLET = Durasi (Runtime)
+              // CPP_TABLET per WO BY CSR = No. WO pada shift terpilih;
+              // PACKING OMAG dari Jumlah Box Packing. Dibulatkan di
+              // displayRuntime (tidak dibagi 60).
+              runtime: blockName === "PACKING TABLET SWEETENER" ? (runtimeFor(x.batch, x.wo, blockName) || x.runtimeMin) : blockName === "PACKING OMAG" ? (runtimeFor(x.batch, x.wo, blockName) || x.jumlahBoxPacking || x.runtimeMin) : (x.runtimeMin || (isRuntimeMinutesBlock(blockName) ? "" : runtimeFor(x.batch, x.wo, blockName))),
               ket: "",
               isCarryOver: false,
             })),
           };
+        }
+        // PACKING TABLET SWEETENER per shift saja: bila CPP_TABLET
+        // tidak ada baris untuk tanggal+shift terpilih, bloknya
+        // dikosongkan, jangan membawa baris/nilai shift atau hari
+        // sebelumnya.
+        if (activeMenu === 'SHIFT' && blockName === "PACKING TABLET SWEETENER") {
+          return { batches: [] };
         }
         return {
           batches: block.batches.map(bt => {
@@ -842,7 +885,7 @@ export default function App() {
               !counterMapRef.current[normalizeBatchKey(bt.batch)];
             // COUNTER PACKING TABLET dari Durasi (Runtime) CPP_TABLET
             // per WO BY CSR = No. WO, menimpa counter lama/Jumlah_SDM.
-            const tabletCounter = blockName === "PACKING TABLET SWEETENER" ? packingTabletCounterFor(bt.wo) : "";
+            const tabletCounter = blockName === "PACKING TABLET SWEETENER" ? packingTabletCounterFor(bt.wo, bt.batch) : "";
             const counter = tabletCounter || (noInfoshift ? "" : bt.counter);
             if (runtime && !String(counter || "").trim()) filled++;
             return { ...bt, counter, runtime };
