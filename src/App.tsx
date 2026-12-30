@@ -117,6 +117,7 @@ export default function App() {
   stateRef.current = state;
   const statusMapRef = useRef<Record<string, string>>({});
   const counterMapRef = useRef<Record<string, string>>({});
+  const infoshiftUploadedRef = useRef<boolean>(false); // patokan fallback CPF6L/CPF10L
   const runtimeMapRef = useRef<Record<string, string>>({}); // kunci: batchKey dan "WO:"+woKey
   const cekEventsRef = useRef<CekBautEvent[]>([]);
   const perMesinRef = useRef<Record<string, { jam: Date; wo: string; batch: string; item: string }[]>>({});
@@ -283,15 +284,31 @@ export default function App() {
     return "";
   };
 
+  // Ifan (30 Des 2026): fallback 6 LINE C01-C19 dari CPF6L dan
+  // 10 LINE 1-4 dari CPF10L ISM_Proper sesuai tanggal+shift web;
+  // TOTAL RUNTIME = Durasi (Runtime), dicocokkan WO BY CSR (web)
+  // dengan No. WO (ISM_Proper), bukan nomer batch.
+  const cpfSheetFor = (machineName: string): string => {
+    const m = machineName.toUpperCase();
+    if (/^6 LINE C(0[1-9]|1[0-9])$/.test(m)) return "CPF6L";
+    if (/^10 LINE [1-4]$/.test(m)) return "CPF10L";
+    return "";
+  };
+
   const runtimeFor = (batch: string, wo: string, machineName = ""): string => {
+    if (machineName === "PACKING TABLET SWEETENER") return "";
+    const woKey = normalizeWO(wo);
+    const cpf = cpfSheetFor(machineName);
+    if (cpf) {
+      return runtimeMapRef.current[`CPF:${cpf}|WO:${woKey}`] ||
+        runtimeMapRef.current[`CPF:${cpf}|WO:${getFourDigitWO(woKey)}`] || "";
+    }
     const batchKey = normalizeBatchKey(batch);
     const group = runtimeGroup(machineName);
-    const woKey = normalizeWO(wo);
     const found = (group && runtimeMapRef.current[batchKey + "|" + group]) ||
       runtimeMapRef.current[batchKey] ||
       runtimeMapRef.current["WO:" + woKey] ||
       runtimeMapRef.current["WO:" + getFourDigitWO(woKey)] || "";
-    if (machineName === "PACKING TABLET SWEETENER") return "";
     return isRuntimeMinutesBlock(machineName) && found ? formatRuntimeMinutes(found) : found;
   };
 
@@ -632,6 +649,28 @@ export default function App() {
           if (!runtime) return;
           const batchKey = normalizeBatchKey(batch);
           const woKey = normalizeWO(wo);
+          // CPF6L/CPF10L: hanya tanggal+shift yang dipilih di web,
+          // Durasi (Runtime) dijumlahkan per No. WO (beberapa baris
+          // kegiatan per WO), kunci khusus supaya tidak tertukar grup.
+          const cpfSheet = /^cpf6l$/i.test(sheetName) ? "CPF6L" : /^cpf10l$/i.test(sheetName) ? "CPF10L" : "";
+          if (cpfSheet) {
+            const shNum = rowShift.match(/\d+/);
+            if (!shNum || Number(shNum[0]) !== Number(shift)) return;
+            const d = parseJamPasang(rowTanggalRaw);
+            const pp = tanggal.split("-").map(Number);
+            if (!d || d.getFullYear() !== pp[0] || d.getMonth() + 1 !== pp[1] || d.getDate() !== pp[2]) return;
+            if (!woKey) return;
+            const add = (key: string) => {
+              const prev = parseFloat(map[key] || "0");
+              const total = (isNaN(prev) ? 0 : prev) + parseFloat(runtime);
+              map[key] = total % 1 === 0 ? String(total) : total.toFixed(2);
+            };
+            add(`CPF:${cpfSheet}|WO:${woKey}`);
+            const four = getFourDigitWO(woKey);
+            if (four !== woKey) add(`CPF:${cpfSheet}|WO:${four}`);
+            rows++;
+            return;
+          }
           const group = runtimeGroup(mesin || sn);
           if (batchKey && group) map[batchKey + "|" + group] = runtime;
           else if (batchKey) map[batchKey] = runtime;
@@ -672,8 +711,13 @@ export default function App() {
         return {
           batches: block.batches.map(bt => {
             const runtime = runtimeFor(bt.batch, bt.wo, blockName);
-            if (runtime && !String(bt.counter || "").trim()) filled++;
-            return { ...bt, runtime };
+            // Infoshift Fillpack tidak ada untuk 6/10 Line ini:
+            // COUNTER dikosongkan, runtime dari CPF6L/CPF10L.
+            const noInfoshift = !!cpfSheetFor(blockName) && infoshiftUploadedRef.current &&
+              !counterMapRef.current[normalizeBatchKey(bt.batch)];
+            const counter = noInfoshift ? "" : bt.counter;
+            if (runtime && !String(counter || "").trim()) filled++;
+            return { ...bt, counter, runtime };
           }),
         };
       });
@@ -779,6 +823,7 @@ export default function App() {
         // File Infoshift terbaru jadi patokan: batch yang tidak ada
         // counter-nya di file ini counter-nya dikosongkan.
         counterMapRef.current = counterMap;
+        infoshiftUploadedRef.current = true;
       }
 
       const updatedState = stateRef.current.map((block, bi) => ({
@@ -797,8 +842,9 @@ export default function App() {
               return { ...bt, counter: counterMap[key] };
             }
             // Tidak ada counter dari Infoshift Fillpack: kosongkan counter,
-            // TOTAL RUNTIME nanti diisi dari ISM_Proper.
-            if (key) return { ...bt, counter: "" };
+            // TOTAL RUNTIME nanti diisi dari ISM_Proper (CPF6L/CPF10L
+            // untuk 6 LINE C01-C19 / 10 LINE 1-4, cocok WO BY CSR = No. WO).
+            if (key || cpfSheetFor(BLOCKS[bi]?.name || "")) return { ...bt, counter: "" };
           }
           return bt;
         }),
