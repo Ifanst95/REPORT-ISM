@@ -233,7 +233,7 @@ export default function App() {
 
   // Ifan (30 Des 2026): satuan runtime FORMING KORSCH khusus menit;
   // TOTAL RUNTIME PACKING TABLET SWEETENER diisi Jumlah Box Packing
-  // ISM_Proper CPP_TABLET, lalu dibagi 60 di displayRuntime.
+  // ISM_Proper CPP_TABLET apa adanya, dibulatkan di displayRuntime.
   // Keduanya tidak dihitung dari counter.
   const isRuntimeMinutesBlock = (machineName: string): boolean =>
     machineName === "FORMING KORSCH" || machineName === "PACKING TABLET SWEETENER";
@@ -287,34 +287,16 @@ export default function App() {
     return Number.isFinite(num) ? String(Math.round(num)) : str;
   };
 
-  // Ifan (30 Des 2026): data Runtime PACKING TABLET SWEETENER dan
-  // PACKING OMAG dibagi 60 dulu sebelum masuk web (preview dan Excel
-  // sama-sama lewat displayRuntime, jadi pembagian hanya sekali).
-  const divideRuntimeBy60 = (value: string): string => {
-    const str = String(value || "").trim();
-    if (!str) return "";
-    let normalized = str.replace(/\s/g, "");
-    if (normalized.includes(",") && normalized.includes(".")) {
-      normalized = normalized.lastIndexOf(",") > normalized.lastIndexOf(".")
-        ? normalized.replace(/\./g, "").replace(",", ".")
-        : normalized.replace(/,/g, "");
-    } else {
-      normalized = normalized.replace(",", ".");
-    }
-    const num = Number(normalized);
-    return Number.isFinite(num) ? String(num / 60) : str;
-  };
-
   // TOTAL RUNTIME: ada counter -> hitung dari counter. Tidak ada counter
   // dari Infoshift Fillpack -> counter kosong, runtime dari ISM_Proper.
   const displayRuntime = (machineName: string, bt: BatchItem): string => {
     const upper = machineName.toUpperCase();
-    const div60 = upper === "PACKING TABLET SWEETENER" || upper === "PACKING OMAG";
-    const finalize = (v: string): string =>
-      roundRuntime(div60 ? divideRuntimeBy60(v) : v);
+    // Ifan (30 Des 2026): runtime PACKING TABLET SWEETENER dan
+    // PACKING OMAG tidak dibagi 60, tetap dibulatkan tanpa koma.
+    const finalize = (v: string): string => roundRuntime(v);
     // Runtime packing selalu dari ISM_Proper per No WO/No BATCH,
     // tidak dihitung dari counter walau counter terisi.
-    if (isRuntimeMinutesBlock(machineName) || div60) return finalize(bt.runtime || "");
+    if (isRuntimeMinutesBlock(machineName) || upper === "PACKING OMAG") return finalize(bt.runtime || "");
     if (String(bt.counter || "").trim()) {
       const calc = calcTotalRuntime(machineName, bt.counter);
       if (calc) return finalize(calc);
@@ -346,7 +328,7 @@ export default function App() {
   const runtimeFor = (batch: string, wo: string, machineName = ""): string => {
     // Ifan (30 Des 2026): Runtime PACKING TABLET SWEETENER dan
     // PACKING OMAG tarikan per No WO / No BATCH dari ISM_Proper,
-    // dibagi 60 lalu dibulatkan tanpa koma di displayRuntime.
+    // dibulatkan tanpa koma di displayRuntime (tidak dibagi 60).
     if (machineName === "PACKING TABLET SWEETENER" || machineName === "PACKING OMAG") {
       const wk = normalizeWO(wo), bk = normalizeBatchKey(batch);
       return runtimeMapRef.current[`PACK:${machineName}|WO:${wk}|BATCH:${bk}`] ||
@@ -843,7 +825,7 @@ export default function App() {
               counter: blockName === "PACKING TABLET SWEETENER" ? (packingTabletCounterFor(x.wo) || roundRuntime(x.runtimeMin)) : blockName === "PACKING OMAG" ? x.jumlahSdm : (counterMapRef.current[normalizeBatchKey(x.batch)] || ""),
               // TOTAL RUNTIME packing tarikan per No WO/No BATCH dari
               // sheet-nya (Jumlah Box Packing, cadangan Durasi menit),
-              // dibagi 60 dan dibulatkan di displayRuntime.
+              // dibulatkan di displayRuntime (tidak dibagi 60).
               runtime: (blockName === "PACKING TABLET SWEETENER" || blockName === "PACKING OMAG") ? (runtimeFor(x.batch, x.wo, blockName) || x.jumlahBoxPacking || x.runtimeMin) : (x.runtimeMin || (isRuntimeMinutesBlock(blockName) ? "" : runtimeFor(x.batch, x.wo, blockName))),
               ket: "",
               isCarryOver: false,
