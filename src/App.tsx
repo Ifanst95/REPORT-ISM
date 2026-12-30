@@ -1163,12 +1163,15 @@ export default function App() {
             hasData ? bt.status : ""
           ];
         } else {
-          // Ifan (30 Des 2026): khusus PACKING TABLET SWEETENER dan
-          // PACKING OMAG, data Counter dimunculkan pada download Excel,
-          // lalu 2 kolom kosong setelah Counter sebelum TOTAL RUNTIME.
-          // Blok mesin lain kolom Counter-nya kosong.
-          const showCounter =
-            b.name === "PACKING TABLET SWEETENER" || b.name === "PACKING OMAG";
+          // Ifan (30 Des 2026): data Counter mesin 6 LINE C01 sampai
+          // FORMING KORSCH jangan ditampilkan pada download Excel.
+          // Counter PACKING TABLET SWEETENER (dan PACKING OMAG) tetap
+          // dimunculkan, lalu 2 kolom kosong setelah Counter sebelum
+          // TOTAL RUNTIME. Blok mesin lain kolom Counter-nya kosong.
+          const korschIdx = BLOCKS.findIndex(x => x.name === "FORMING KORSCH");
+          const hideCounter = korschIdx >= 0 && i <= korschIdx;
+          const showCounter = !hideCounter &&
+            (b.name === "PACKING TABLET SWEETENER" || b.name === "PACKING OMAG");
           const extraEmptyCols = showCounter ? ["", ""] : [];
           aoa[start + r - 1] = [
             r === 0 ? b.name : "",
