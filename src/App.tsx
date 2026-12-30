@@ -203,9 +203,15 @@ export default function App() {
     }
     const str = String(raw).trim();
     if (!str) return "";
-    const jamMenit = str.match(/(?:(\d+)\s*jam)?\s*(?:(\d+)\s*menit)?\s*(?:(\d+)\s*detik)?/i);
-    if (/jam|menit|detik/i.test(str) && jamMenit) {
-      const hours = Number(jamMenit[1] || 0) + Number(jamMenit[2] || 0) / 60 + Number(jamMenit[3] || 0) / 3600;
+    // Kolom Total Runtime ISM_Proper (mis. CPT_Forming) berbentuk teks
+    // "TOTAL: 1 jam 30 menit 44 detik": ambil tiap satuan di mana pun
+    // posisinya, jangan berhenti di kata "TOTAL:".
+    if (/jam|menit|detik/i.test(str)) {
+      const jam = str.match(/(\d+(?:[.,]\d+)?)\s*jam/i);
+      const menit = str.match(/(\d+(?:[.,]\d+)?)\s*menit/i);
+      const detik = str.match(/(\d+(?:[.,]\d+)?)\s*detik/i);
+      const num = (m: RegExpMatchArray | null) => m ? parseFloat(m[1].replace(",", ".")) : 0;
+      const hours = num(jam) + num(menit) / 60 + num(detik) / 3600;
       if (hours <= 0) return "";
       return hours % 1 === 0 ? String(hours) : hours.toFixed(2);
     }
@@ -225,9 +231,33 @@ export default function App() {
   const isRuntimeMinutesBlock = (machineName: string): boolean =>
     machineName === "FORMING KORSCH" || machineName === "PACKING TABLET SWEETENER";
   const formatRuntimeMinutes = (raw: any): string => {
-    const hours = parseFloat(formatRuntime(raw));
-    if (isNaN(hours) || hours <= 0) return "";
-    const minutes = hours * 60;
+    // Hitung menit langsung dari Total Runtime ISM_Proper supaya detik
+    // tidak hilang kena pembulatan jam desimal (1j30m44d = 90.73 menit).
+    let minutes = NaN;
+    if (raw instanceof Date) {
+      minutes = raw.getHours() * 60 + raw.getMinutes() + raw.getSeconds() / 60;
+    } else {
+      const str = String(raw ?? "").trim();
+      if (!str) return "";
+      if (/jam|menit|detik/i.test(str)) {
+        const num = (re: RegExp) => {
+          const m = str.match(re);
+          return m ? parseFloat(m[1].replace(",", ".")) : 0;
+        };
+        minutes = num(/(\d+(?:[.,]\d+)?)\s*jam/i) * 60
+          + num(/(\d+(?:[.,]\d+)?)\s*menit/i)
+          + num(/(\d+(?:[.,]\d+)?)\s*detik/i) / 60;
+      } else {
+        const hm = str.match(/^(\d+)[:.](\d{2})(?:[:.](\d{2}))?$/);
+        if (hm && Number(hm[2]) < 60) {
+          minutes = Number(hm[1]) * 60 + Number(hm[2]) + Number(hm[3] || 0) / 60;
+        } else {
+          const hours = parseFloat(formatRuntime(raw));
+          if (!isNaN(hours)) minutes = hours * 60;
+        }
+      }
+    }
+    if (isNaN(minutes) || minutes <= 0) return "";
     return minutes % 1 === 0 ? String(minutes) : minutes.toFixed(2);
   };
 
@@ -519,7 +549,11 @@ export default function App() {
         let headerIdx = -1, batchCol = -1, woCol = -1, runtimeCol = -1, mesinCol = -1, produkCol = -1, sheetCol = -1, tanggalCol = -1, shiftCol = -1;
         for (let i = 0; i < data.length; i++) {
           const cells = (data[i] || []).map(normalizeHeaderCell);
-          let r = cells.findIndex(c => c === "total runtime");
+          // Koreksi Ifan (30 Des 2026): runtime FORMING KORSCH dari kolom
+          // "Durasi (Runtime)" ISM_Proper sheet CPT_Forming, bukan
+          // "Total Runtime". Mirror membawa nilai kolom itu untuk CPT_Forming.
+          let r = cells.findIndex(c => c === "durasi runtime" || (c.includes("durasi") && c.includes("runtime")));
+          if (r < 0) r = cells.findIndex(c => c === "total runtime");
           if (r < 0) r = cells.findIndex(c => c.includes("runtime") || c.includes("run time") || c.includes("jam jalan") || c.includes("waktu jalan"));
           const b = cells.findIndex(c => c.includes("batch"));
           const w = cells.findIndex(c => c === "no wo" || c === "no wo by csr" || c.includes("wo"));
