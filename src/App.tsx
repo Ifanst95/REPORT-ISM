@@ -129,11 +129,16 @@ export default function App() {
   // Kunci ini menandai tanggal+shift data proper yang sedang tampil,
   // supaya data basi tidak dipertahankan/ditampilkan untuk tanggal lain.
   const properKeyRef = useRef<string>("");
-  const PROPER_SHIFT_BLOCKS = ["FORMING KORSCH", "PACKING TABLET SWEETENER", "PACKING OMAG"];
+  const PROPER_SHIFT_BLOCKS = ["FORMING KORSCH", "PACKING TABLET SWEETENER"];
+  // Ifan (30 Des 2026): BONGKAR, SORTIR, PRINT MANUAL, PACKING OMAG
+  // dikosongkan dulu di REPORT SHIFT — tidak diisi otomatis dari
+  // CSR, ISM_Proper, maupun upload Infoshift.
+  const EMPTY_SHIFT_BLOCKS = ["BONGKAR", "SORTIR", "PRINT MANUAL", "PACKING OMAG"];
   const clearProperBlocks = () => {
     properKeyRef.current = "";
     const cleared = stateRef.current.map((block, i) =>
-      PROPER_SHIFT_BLOCKS.includes(BLOCKS_SHIFT[i]?.name || "") ? { batches: [] } : block);
+      PROPER_SHIFT_BLOCKS.includes(BLOCKS_SHIFT[i]?.name || "") ||
+      EMPTY_SHIFT_BLOCKS.includes(BLOCKS_SHIFT[i]?.name || "") ? { batches: [] } : block);
     stateRef.current = cleared;
     setState(cleared);
   };
@@ -528,6 +533,9 @@ export default function App() {
         // (COUNTER TABLET = Jumlah_SDM, runtime KORSCH menit) — pertahankan
         // baris yang sudah tertarik untuk tanggal+shift yang sama, dan
         // kosongkan bila tanggal+shift-nya beda (data basi).
+        if (activeMenu === 'SHIFT' && EMPTY_SHIFT_BLOCKS.includes(b.name)) {
+          return { batches: [] };
+        }
         if (activeMenu === 'SHIFT' && PROPER_SHIFT_BLOCKS.includes(b.name)) {
           return properKeyRef.current === `${tanggal}|${shift}`
             ? (stateRef.current[bi] || { batches: [] })
@@ -665,7 +673,7 @@ export default function App() {
       // NO WO = No. WO, NO BATCH = No Batch, ITEM = Nama Produk,
       // TOTAL RUNTIME tarikan per No WO/No BATCH. Tanpa baris ini blok
       // PACKING OMAG selalu kosong sehingga runtime-nya tidak tertarik.
-      const properBlocks = ["FORMING KORSCH", "PACKING TABLET SWEETENER", "PACKING OMAG"];
+      const properBlocks = ["FORMING KORSCH", "PACKING TABLET SWEETENER"];
       const properRows: Record<string, { wo: string; batch: string; item: string; runtimeMin: string; jumlahSdm: string; jumlahBoxPacking: string }[]> = {};
       // CPF6L/CPF10L di ISM_Proper: baris detail membawa Tanggal+Shift
       // (runtime kosong), baris ringkasan per No. WO membawa Durasi
@@ -875,6 +883,9 @@ export default function App() {
       let properFilled = 0;
       const updatedState = stateRef.current.map((block, bi) => {
         const blockName = BLOCKS[bi]?.name || "";
+        if (activeMenu === 'SHIFT' && EMPTY_SHIFT_BLOCKS.includes(blockName)) {
+          return { batches: [] };
+        }
         // Blok proper: ganti isi blok dengan baris ISM_Proper terbaru
         // (maksimal sejumlah slot blok), counter/runtime tetap dicocokkan.
         if (activeMenu === 'SHIFT' && properRows[blockName]?.length) {
@@ -926,7 +937,7 @@ export default function App() {
       stateRef.current = updatedState;
       setState(updatedState);
       addMsg(`Runtime ISM_Proper terbaca: ${rows} baris, ${filled} batch tanpa counter terisi runtime-nya.` +
-        (properFilled ? ` FORMING KORSCH/PACKING TABLET SWEETENER/PACKING OMAG terisi ${properFilled} baris dari ISM_Proper (No. WO, No Batch, Nama Produk, TOTAL RUNTIME per No WO/No BATCH).` : ""));
+        (properFilled ? ` FORMING KORSCH/PACKING TABLET SWEETENER terisi ${properFilled} baris dari ISM_Proper (No. WO, No Batch, Nama Produk, TOTAL RUNTIME per No WO/No BATCH).` : ""));
       return true;
     } catch (e: any) {
       addMsg(`Tarik runtime ISM_Proper gagal: ${e.message}`);
@@ -1033,7 +1044,7 @@ export default function App() {
         // Infoshift tidak menimpa COUNTER/runtime-nya (COUNTER TABLET
         // Jumlah_SDM, bukan counter Infoshift), Tarik Runtime sesudah
         // upload mengisi ulang per tanggal+shift.
-        batches: activeMenu === 'SHIFT' && PROPER_SHIFT_BLOCKS.includes(BLOCKS[bi]?.name || "") ? block.batches : block.batches.map(bt => {
+        batches: activeMenu === 'SHIFT' && EMPTY_SHIFT_BLOCKS.includes(BLOCKS[bi]?.name || "") ? [] : activeMenu === 'SHIFT' && PROPER_SHIFT_BLOCKS.includes(BLOCKS[bi]?.name || "") ? block.batches : block.batches.map(bt => {
           if (activeMenu === 'ISM') {
             const key = normalizeWO(bt.wo);
             if (key && statusMap[key]) {
