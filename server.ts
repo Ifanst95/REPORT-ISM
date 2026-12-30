@@ -167,7 +167,7 @@ async function fetchXlsxBuffer(sourceUrl: string): Promise<Buffer | null> {
   for (const url of urls) {
     try {
       const response = await fetch(url, {
-        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'Cache-Control': 'no-cache' }
       });
       if (response.ok) {
         const buf = Buffer.from(await response.arrayBuffer());
@@ -185,6 +185,8 @@ app.get('/api/fetch-forba', async (_req, res) => {
   const buf = await fetchXlsxBuffer(FORBA_URL);
   if (buf) {
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    // CEK BAUT harus selalu data sinkronisasi terbaru, jangan dari cache.
+    res.setHeader('Cache-Control', 'no-store, max-age=0');
     return res.send(buf);
   }
   // SharePoint meminta login akun Nutrifood, server tidak bisa menariknya.

@@ -630,7 +630,7 @@ export default function App() {
   const tarikFOrBa = async (): Promise<boolean> => {
     setMsg("Menarik cek baut dari link fOrBa SharePoint...");
     try {
-      const res = await fetch('/api/fetch-forba');
+      const res = await fetch('/api/fetch-forba', { cache: 'no-store' });
       if (!res.ok) {
         let errDetail = `HTTP ${res.status}`;
         try {
