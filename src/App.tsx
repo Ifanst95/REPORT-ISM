@@ -39,19 +39,37 @@ interface MachineBlock {
   defaultStatus?: string;
 }
 
-const BLOCKS: MachineBlock[] = [];
+const BLOCKS_BASE: MachineBlock[] = [];
 (function () {
   let row = 6;
   const enam = ["C01", "C02", "C03", "C04", "C05", "C06", "C07", "C08", "C09", "C10", "C11", "C12", "C13", "C14", "C15", "C16", "C18", "C19"];
-  enam.forEach(c => { BLOCKS.push({ name: "6 LINE " + c, start: row, slots: 5 }); row += 5; });
-  BLOCKS.push({ name: "10 LINE 1", start: 96, slots: 5 });
-  BLOCKS.push({ name: "10 LINE 2", start: 101, slots: 5 });
-  BLOCKS.push({ name: "10 LINE 3", start: 106, slots: 5 });
-  BLOCKS.push({ name: "10 LINE 4", start: 111, slots: 5 });
-  BLOCKS.push({ name: "10 Line OMAG", start: 116, slots: 7 });
-  BLOCKS.push({ name: "Packing OMAG", start: 123, slots: 5 });
-  BLOCKS.push({ name: "Packing OMAG", start: 128, slots: 14, defaultStatus: "Pendingan " });
+  enam.forEach(c => { BLOCKS_BASE.push({ name: "6 LINE " + c, start: row, slots: 5 }); row += 5; });
+  BLOCKS_BASE.push({ name: "10 LINE 1", start: 96, slots: 5 });
+  BLOCKS_BASE.push({ name: "10 LINE 2", start: 101, slots: 5 });
+  BLOCKS_BASE.push({ name: "10 LINE 3", start: 106, slots: 5 });
+  BLOCKS_BASE.push({ name: "10 LINE 4", start: 111, slots: 5 });
+  BLOCKS_BASE.push({ name: "10 Line OMAG", start: 116, slots: 7 });
 })();
+
+// REPORT ISM: Packing OMAG + blok pendingan seperti semula.
+const BLOCKS_ISM: MachineBlock[] = [
+  ...BLOCKS_BASE,
+  { name: "Packing OMAG", start: 123, slots: 5 },
+  { name: "Packing OMAG", start: 128, slots: 14, defaultStatus: "Pendingan " },
+];
+
+// REPORT SHIFT (30 Des 2026): di bawah 10 Line OMAG tambah blok mesin
+// format baris/kolom sama, Packing OMAG cukup 1 blok.
+const BLOCKS_SHIFT: MachineBlock[] = [
+  ...BLOCKS_BASE,
+  { name: "FORMING KORSCH", start: 123, slots: 5 },
+  { name: "FORMING JCMCO", start: 128, slots: 5 },
+  { name: "PACKING TABLET SWEETENER", start: 133, slots: 5 },
+  { name: "BONGKAR", start: 138, slots: 5 },
+  { name: "SORTIR", start: 143, slots: 5 },
+  { name: "PRINT MANUAL", start: 148, slots: 5 },
+  { name: "PACKING OMAG", start: 153, slots: 5 },
+];
 
 const CSR_URL = "https://docs.google.com/spreadsheets/d/1rgFh6Tnu9M0QZPCorwUBXtnzMz4G5UPj88zFq9d-lIk/gviz/tq?tqx=out:csv&gid=465219192";
 const FORBA_URL = "https://nutrifoodindonesia.sharepoint.com/:x:/r/sites/GRBPlantInformation/_layouts/15/Doc.aspx?sourcedoc=%7B83B49353-B8B7-4F61-BC43-5C7B728F2FF8%7D&file=fOrBa.xlsx&action=default&mobileredirect=true&share=cQpTk7SDt7hhT7xDXHtyjy_4EgUDGxoWLJB2FfJTYqGvEHcSdA";
@@ -69,8 +87,23 @@ export default function App() {
   const [jam2, setJam2] = useState<number>(14);
   const [jam3, setJam3] = useState<number>(22);
 
+  const BLOCKS = activeMenu === 'SHIFT' ? BLOCKS_SHIFT : BLOCKS_ISM;
+  const lastMenuRef = useRef<'ISM' | 'SHIFT' | null>(null);
+  const chooseMenu = (menu: 'ISM' | 'SHIFT' | null) => {
+    // Blok setelah 10 Line OMAG beda antara ISM dan SHIFT: kosongkan
+    // ekornya saat pindah laporan supaya data tidak tertukar blok.
+    if (menu && lastMenuRef.current && menu !== lastMenuRef.current) {
+      const cleared = stateRef.current.map((block, i) =>
+        i >= BLOCKS_BASE.length ? { batches: [] } : block);
+      stateRef.current = cleared;
+      setState(cleared);
+    }
+    if (menu) lastMenuRef.current = menu;
+    setActiveMenu(menu);
+  };
+
   const [state, setState] = useState<{ batches: BatchItem[] }[]>(
-    BLOCKS.map(() => ({ batches: [] }))
+    BLOCKS_SHIFT.map(() => ({ batches: [] }))
   );
 
   const [msg, setMsg] = useState<string>("Siap. Tarik CSR Google Sheets dan data pendukung.");
@@ -117,7 +150,13 @@ export default function App() {
     if (m) return "6 LINE C" + String(+m[1]).padStart(2, '0');
     m = str.match(/10\s*line\s*0?(\d+)/i);
     if (m) return "10 LINE " + (+m[1]);
-    if (/omag/i.test(str) && /packing/i.test(str)) return "Packing OMAG";
+    if (/korsch/i.test(str)) return "FORMING KORSCH";
+    if (/jcmco/i.test(str)) return "FORMING JCMCO";
+    if (/tablet|sweetener/i.test(str)) return "PACKING TABLET SWEETENER";
+    if (/bongkar/i.test(str)) return "BONGKAR";
+    if (/sortir/i.test(str)) return "SORTIR";
+    if (/print/i.test(str)) return "PRINT MANUAL";
+    if (/omag/i.test(str) && /packing/i.test(str)) return activeMenu === 'SHIFT' ? "PACKING OMAG" : "Packing OMAG";
     if (/omag/i.test(str)) return "10 Line OMAG";
     return str.toUpperCase();
   };
@@ -157,6 +196,12 @@ export default function App() {
     }
     const str = String(raw).trim();
     if (!str) return "";
+    const jamMenit = str.match(/(?:(\d+)\s*jam)?\s*(?:(\d+)\s*menit)?\s*(?:(\d+)\s*detik)?/i);
+    if (/jam|menit|detik/i.test(str) && jamMenit) {
+      const hours = Number(jamMenit[1] || 0) + Number(jamMenit[2] || 0) / 60 + Number(jamMenit[3] || 0) / 3600;
+      if (hours <= 0) return "";
+      return hours % 1 === 0 ? String(hours) : hours.toFixed(2);
+    }
     const hm = str.match(/^(\d+)[:.](\d{2})(?:[:.](\d{2}))?$/);
     if (hm && Number(hm[2]) < 60) {
       const hours = Number(hm[1]) + Number(hm[2]) / 60 + Number(hm[3] || 0) / 3600;
@@ -171,7 +216,10 @@ export default function App() {
   // TOTAL RUNTIME: ada counter -> hitung dari counter. Tidak ada counter
   // dari Infoshift Fillpack -> counter kosong, runtime dari ISM_Proper.
   const displayRuntime = (machineName: string, bt: BatchItem): string => {
-    if (String(bt.counter || "").trim()) return calcTotalRuntime(machineName, bt.counter);
+    if (String(bt.counter || "").trim()) {
+      const calc = calcTotalRuntime(machineName, bt.counter);
+      if (calc) return calc;
+    }
     return bt.runtime || "";
   };
 
@@ -188,9 +236,11 @@ export default function App() {
   const runtimeFor = (batch: string, wo: string, machineName = ""): string => {
     const batchKey = normalizeBatchKey(batch);
     const group = runtimeGroup(machineName);
+    const woKey = normalizeWO(wo);
     return (group && runtimeMapRef.current[batchKey + "|" + group]) ||
       runtimeMapRef.current[batchKey] ||
-      runtimeMapRef.current["WO:" + normalizeWO(wo)] || "";
+      runtimeMapRef.current["WO:" + woKey] ||
+      runtimeMapRef.current["WO:" + getFourDigitWO(woKey)] || "";
   };
 
   const parseCSV = (text: string): string[][] => {
@@ -358,6 +408,7 @@ export default function App() {
         const resCek = applyCekBautToStateISM(updatedState, cekEventsRef.current);
         newState = resCek.newState;
       }
+      while (newState.length < BLOCKS_SHIFT.length) newState.push({ batches: [] });
 
       stateRef.current = newState;
       setState(newState);
@@ -459,7 +510,7 @@ export default function App() {
           const group = runtimeGroup(mesinCol >= 0 ? String(row[mesinCol] ?? "") : sn);
           if (batchKey && group) map[batchKey + "|" + group] = runtime;
           else if (batchKey) map[batchKey] = runtime;
-          if (woKey) map["WO:" + woKey] = runtime;
+          if (woKey) { map["WO:" + woKey] = runtime; map["WO:" + getFourDigitWO(woKey)] = runtime; }
           if (batchKey || woKey) rows++;
         });
       });
@@ -777,7 +828,7 @@ export default function App() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
             <button 
-              onClick={() => setActiveMenu('ISM')}
+              onClick={() => chooseMenu('ISM')}
               className="flex flex-col items-center justify-center p-5 bg-[#548235] hover:bg-[#436b2a] text-white rounded-xl shadow transition transform active:scale-95 group"
             >
               <FileSpreadsheet className="w-8 h-8 mb-2 group-hover:scale-110 transition-transform" />
@@ -785,7 +836,7 @@ export default function App() {
               <span className="text-xs opacity-90 mt-0.5">Buka halaman Report ISM</span>
             </button>
             <button 
-              onClick={() => setActiveMenu('SHIFT')}
+              onClick={() => chooseMenu('SHIFT')}
               className="flex flex-col items-center justify-center p-5 bg-[#2f5597] hover:bg-[#203764] text-white rounded-xl shadow transition transform active:scale-95 group"
             >
               <FileSpreadsheet className="w-8 h-8 mb-2 group-hover:scale-110 transition-transform" />
@@ -805,7 +856,7 @@ export default function App() {
           <div>
             <div className="flex items-center gap-2 mb-1">
               <button 
-                onClick={() => setActiveMenu(null)}
+                onClick={() => chooseMenu(null)}
                 className="text-xs bg-gray-200 hover:bg-gray-300 text-gray-800 font-bold px-3 py-1 rounded-lg transition"
               >
                 ← Kembali ke Menu Utama
