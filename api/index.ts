@@ -7,6 +7,7 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 const CSR_SPREADSHEET_ID = "1rgFh6Tnu9M0QZPCorwUBXtnzMz4G5UPj88zFq9d-lIk";
 const CSR_PIVOT_URL = `https://docs.google.com/spreadsheets/d/${CSR_SPREADSHEET_ID}/gviz/tq?tqx=out:csv&gid=465219192`;
 const FORBA_URL = process.env.FORBA_SHARE_URL || "https://drive.google.com/uc?export=download&id=1FHCeb1bLkdLWyQNAp5jiqgg-lxC15IZh"; // mirror fOrBa di Google Drive, disinkronkan berkala dari SharePoint
+const RUNTIME_URL = process.env.RUNTIME_SHARE_URL || "https://drive.google.com/uc?export=download&id=1s_Q8TYNBow4NX3Qmg5c5nBWiyUTlxVlb"; // mirror ISM_Proper (runtime) di Google Drive, disinkronkan berkala dari SharePoint
 
 function parseCSVRows(text: string): string[][] {
   const rows: string[][] = [];
@@ -145,45 +146,40 @@ app.get('/api/fetch-csr', async (_req, res) => {
   }
 });
 
-// API Endpoint to fetch fOrBa data from SharePoint link with robust fallback/proxy
-app.get('/api/fetch-forba', async (req, res) => {
-  // Link "Anyone with the link" bisa diunduh server tanpa login.
-  // Coba beberapa bentuk URL unduhan dari link sharing yang sama.
-  const sep = FORBA_URL.includes("?") ? "&" : "?";
-  const graphShareId = "u!" + Buffer.from(FORBA_URL).toString("base64url").replace(/=+$/, "");
+// Unduh file xlsx dari link mirror Drive / sharing SharePoint.
+// Mengembalikan Buffer xlsx (awalan PK) atau null bila sumber meminta login.
+async function fetchXlsxBuffer(sourceUrl: string): Promise<Buffer | null> {
+  const sep = sourceUrl.includes("?") ? "&" : "?";
+  const graphShareId = "u!" + Buffer.from(sourceUrl).toString("base64url").replace(/=+$/, "");
   const urls = [
-    FORBA_URL + sep + "download=1",
-    FORBA_URL.replace("/Doc.aspx", "/doc2.aspx") + sep + "download=1",
+    sourceUrl + sep + "download=1",
+    sourceUrl.replace("/Doc.aspx", "/doc2.aspx") + sep + "download=1",
     `https://graph.microsoft.com/v1.0/shares/${graphShareId}/driveItem/content`,
-    FORBA_URL
+    sourceUrl
   ];
-
-  let fetchedBuffer: Buffer | null = null;
   for (const url of urls) {
     try {
       const response = await fetch(url, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
-        }
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
       });
       if (response.ok) {
         const buf = Buffer.from(await response.arrayBuffer());
-        // Verify if it's a ZIP/XLSX header (PK = 0x50 0x4B)
-        if (buf.length > 2 && buf[0] === 0x50 && buf[1] === 0x4B) {
-          fetchedBuffer = buf;
-          break;
-        }
+        if (buf.length > 2 && buf[0] === 0x50 && buf[1] === 0x4B) return buf;
       }
     } catch (e) {
-      // ignore individual url error
+      // abaikan kegagalan satu bentuk URL, coba berikutnya
     }
   }
+  return null;
+}
 
-  if (fetchedBuffer) {
+// API Endpoint to fetch fOrBa data (mirror Drive hasil sinkronisasi SharePoint)
+app.get('/api/fetch-forba', async (_req, res) => {
+  const buf = await fetchXlsxBuffer(FORBA_URL);
+  if (buf) {
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    return res.send(fetchedBuffer);
+    return res.send(buf);
   }
-
   // SharePoint meminta login akun Nutrifood, server tidak bisa menariknya.
   // Jangan mengembalikan data contoh: laporkan apa adanya supaya pengguna
   // sinkronisasi mirror fOrBa perlu diperiksa.
@@ -191,6 +187,22 @@ app.get('/api/fetch-forba', async (req, res) => {
     error:
       "fOrBa SharePoint meminta login akun Nutrifood, jadi server tidak bisa menariknya langsung. " +
       "Sinkronisasi fOrBa sedang bermasalah, coba lagi beberapa saat."
+  });
+});
+
+// API Endpoint runtime ISM_Proper (mirror Drive hasil sinkronisasi SharePoint).
+// Dipakai Report SHIFT: batch tanpa counter dari Infoshift Fillpack,
+// counter dikosongkan dan TOTAL RUNTIME diisi dari data ini.
+app.get('/api/fetch-runtime', async (_req, res) => {
+  const buf = await fetchXlsxBuffer(RUNTIME_URL);
+  if (buf) {
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    return res.send(buf);
+  }
+  return res.status(502).json({
+    error:
+      "ISM_Proper SharePoint meminta login akun Nutrifood, jadi server tidak bisa menariknya langsung. " +
+      "Sinkronisasi runtime sedang bermasalah, coba lagi beberapa saat."
   });
 });
 

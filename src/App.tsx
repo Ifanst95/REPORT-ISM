@@ -27,6 +27,7 @@ interface BatchItem {
   cek: string; // Used for Item in SHIFT
   status: string; // STATUS REPORT PORTAL (Report ISM)
   counter: string; // COUNTER dari Qty Counter/Batch (Report SHIFT)
+  runtime: string; // TOTAL RUNTIME langsung dari ISM_Proper, dipakai bila counter kosong
   ket: string;
   isCarryOver: boolean;
 }
@@ -81,6 +82,7 @@ export default function App() {
   stateRef.current = state;
   const statusMapRef = useRef<Record<string, string>>({});
   const counterMapRef = useRef<Record<string, string>>({});
+  const runtimeMapRef = useRef<Record<string, string>>({}); // kunci: batchKey dan "WO:"+woKey
   const cekEventsRef = useRef<CekBautEvent[]>([]);
   const perMesinRef = useRef<Record<string, { jam: Date; wo: string; batch: string; item: string }[]>>({});
 
@@ -144,6 +146,38 @@ export default function App() {
     const res = val / divisor;
     return res % 1 === 0 ? res.toString() : res.toFixed(2);
   };
+
+  // Runtime dari ISM_Proper bisa berupa angka jam desimal, fraksi hari Excel,
+  // atau teks jam "7:30". Normalkan jadi jam desimal seperti hasil counter.
+  const formatRuntime = (raw: any): string => {
+    if (raw === null || raw === undefined) return "";
+    if (raw instanceof Date) {
+      const hours = raw.getHours() + raw.getMinutes() / 60 + raw.getSeconds() / 3600;
+      return hours % 1 === 0 ? String(hours) : hours.toFixed(2);
+    }
+    const str = String(raw).trim();
+    if (!str) return "";
+    const hm = str.match(/^(\d+)[:.](\d{2})(?:[:.](\d{2}))?$/);
+    if (hm && Number(hm[2]) < 60) {
+      const hours = Number(hm[1]) + Number(hm[2]) / 60 + Number(hm[3] || 0) / 3600;
+      return hours % 1 === 0 ? String(hours) : hours.toFixed(2);
+    }
+    const val = parseFloat(str.replace(",", "."));
+    if (isNaN(val) || val <= 0) return "";
+    const hours = val < 1 ? val * 24 : val; // fraksi hari Excel -> jam
+    return hours % 1 === 0 ? String(hours) : hours.toFixed(2);
+  };
+
+  // TOTAL RUNTIME: ada counter -> hitung dari counter. Tidak ada counter
+  // dari Infoshift Fillpack -> counter kosong, runtime dari ISM_Proper.
+  const displayRuntime = (machineName: string, bt: BatchItem): string => {
+    if (String(bt.counter || "").trim()) return calcTotalRuntime(machineName, bt.counter);
+    return bt.runtime || "";
+  };
+
+  const runtimeFor = (batch: string, wo: string): string =>
+    runtimeMapRef.current[normalizeBatchKey(batch)] ||
+    runtimeMapRef.current["WO:" + normalizeWO(wo)] || "";
 
   const parseCSV = (text: string): string[][] => {
     const rows: string[][] = [];
@@ -296,6 +330,7 @@ export default function App() {
           cek: activeMenu === 'SHIFT' ? x.item : "",
           status: statusMapRef.current[normalizeWO(x.wo)] || "",
           counter: counterMapRef.current[normalizeBatchKey(x.batch)] || "",
+          runtime: runtimeFor(x.batch, x.wo),
           ket: "",
           isCarryOver: x.isCarryOver
         }));
@@ -369,6 +404,63 @@ export default function App() {
       return prosesFOrBa(buf, "link fOrBa SharePoint");
     } catch (e: any) {
       setMsg(`Tarik fOrBa gagal: ${e.message}`);
+      return false;
+    }
+  };
+
+  // Tarik runtime ISM_Proper (mirror hasil sinkronisasi SharePoint).
+  const tarikRuntime = async (): Promise<boolean> => {
+    try {
+      const res = await fetch('/api/fetch-runtime');
+      if (!res.ok) {
+        let errDetail = `HTTP ${res.status}`;
+        try {
+          const errJson = await res.json();
+          if (errJson?.error) errDetail = errJson.error;
+        } catch { /* abaikan body non-JSON */ }
+        throw new Error(errDetail);
+      }
+      const buf = await res.arrayBuffer();
+      const wb = XLSX.read(buf, { type: "array", cellDates: true });
+      const map: Record<string, string> = {};
+      let rows = 0;
+      wb.SheetNames.forEach(sn => {
+        const data = XLSX.utils.sheet_to_json<any[]>(wb.Sheets[sn], { header: 1, raw: true, defval: "" });
+        let headerIdx = -1, batchCol = -1, woCol = -1, runtimeCol = -1;
+        for (let i = 0; i < data.length; i++) {
+          const cells = (data[i] || []).map(normalizeHeaderCell);
+          let r = cells.findIndex(c => c === "total runtime");
+          if (r < 0) r = cells.findIndex(c => c.includes("runtime") || c.includes("run time") || c.includes("jam jalan") || c.includes("waktu jalan"));
+          const b = cells.findIndex(c => c.includes("batch"));
+          const w = cells.findIndex(c => c === "no wo" || c === "no wo by csr" || c.includes("wo"));
+          if (r >= 0 && (b >= 0 || w >= 0)) { headerIdx = i; runtimeCol = r; batchCol = b; woCol = w; break; }
+        }
+        if (headerIdx < 0) return;
+        data.slice(headerIdx + 1).forEach(row => {
+          const runtime = formatRuntime(row[runtimeCol]);
+          if (!runtime) return;
+          const batchKey = batchCol >= 0 ? normalizeBatchKey(row[batchCol]) : "";
+          const woKey = woCol >= 0 ? normalizeWO(row[woCol]) : "";
+          if (batchKey) map[batchKey] = runtime;
+          if (woKey) map["WO:" + woKey] = runtime;
+          if (batchKey || woKey) rows++;
+        });
+      });
+      runtimeMapRef.current = map;
+      let filled = 0;
+      const updatedState = stateRef.current.map(block => ({
+        batches: block.batches.map(bt => {
+          const runtime = runtimeFor(bt.batch, bt.wo);
+          if (runtime && !String(bt.counter || "").trim()) filled++;
+          return { ...bt, runtime };
+        }),
+      }));
+      stateRef.current = updatedState;
+      setState(updatedState);
+      addMsg(`Runtime ISM_Proper terbaca: ${rows} baris, ${filled} batch tanpa counter terisi runtime-nya.`);
+      return true;
+    } catch (e: any) {
+      addMsg(`Tarik runtime ISM_Proper gagal: ${e.message}`);
       return false;
     }
   };
@@ -461,7 +553,9 @@ export default function App() {
       if (activeMenu === 'ISM') {
         statusMapRef.current = { ...statusMapRef.current, ...statusMap };
       } else {
-        counterMapRef.current = { ...counterMapRef.current, ...counterMap };
+        // File Infoshift terbaru jadi patokan: batch yang tidak ada
+        // counter-nya di file ini counter-nya dikosongkan.
+        counterMapRef.current = counterMap;
       }
 
       const updatedState = stateRef.current.map(block => ({
@@ -478,6 +572,9 @@ export default function App() {
               matched++;
               return { ...bt, counter: counterMap[key] };
             }
+            // Tidak ada counter dari Infoshift Fillpack: kosongkan counter,
+            // TOTAL RUNTIME nanti diisi dari ISM_Proper.
+            if (key) return { ...bt, counter: "" };
           }
           return bt;
         }),
@@ -491,7 +588,8 @@ export default function App() {
 
       stateRef.current = newState;
       setState(newState);
-      setMsg(`File ${file.name} berhasil diunggah: ${foundRows} baris data dibaca, ${matched} ${activeMenu === 'ISM' ? 'No WO' : 'nomer batch'} cocok terisi (${activeMenu === 'ISM' ? 'Status Report Portal' : 'Counter Infoshift Fillpack dari Qty Counter/Batch'}).`);
+      setMsg(`File ${file.name} berhasil diunggah: ${foundRows} baris data dibaca, ${matched} ${activeMenu === 'ISM' ? 'No WO' : 'nomer batch'} cocok terisi (${activeMenu === 'ISM' ? 'Status Report Portal' : 'Counter Infoshift Fillpack dari Qty Counter/Batch; batch tanpa counter dikosongkan, runtime-nya dari ISM_Proper'}).`);
+      if (activeMenu === 'SHIFT') await tarikRuntime();
     } catch (err: any) {
       setMsg(`Gagal memproses file: ${err.message}`);
     } finally {
@@ -507,9 +605,11 @@ export default function App() {
     let b = true;
     if (activeMenu === 'ISM') {
       b = await tarikFOrBa();
+    } else if (activeMenu === 'SHIFT') {
+      b = await tarikRuntime();
     }
     setIsLoading(false);
-    addMsg(`Penarikan Selesai: CSR ${a ? 'berhasil' : 'gagal'}${activeMenu === 'ISM' ? `, fOrBa ${b ? 'berhasil' : 'gagal'}` : ''}.`);
+    addMsg(`Penarikan Selesai: CSR ${a ? 'berhasil' : 'gagal'}${activeMenu === 'ISM' ? `, fOrBa ${b ? 'berhasil' : 'gagal'}` : `, runtime ISM_Proper ${b ? 'berhasil' : 'gagal'}`}.`);
   };
 
   const handleEdit = (blockIdx: number, batchIdx: number, field: keyof BatchItem, val: string) => {
@@ -517,7 +617,7 @@ export default function App() {
       const copy = [...prev];
       const batches = [...copy[blockIdx].batches];
       while (batches.length <= batchIdx) {
-        batches.push({ wo: "", batch: "", item: "", cek: "", status: "", counter: "", ket: "", isCarryOver: false });
+        batches.push({ wo: "", batch: "", item: "", cek: "", status: "", counter: "", runtime: "", ket: "", isCarryOver: false });
       }
       batches[batchIdx] = { ...batches[batchIdx], [field]: val };
       copy[blockIdx] = { batches };
@@ -575,7 +675,7 @@ export default function App() {
             woDisplay,
             hasData ? bt.batch : "",
             hasData ? bt.item : "",
-            hasData ? calcTotalRuntime(b.name, bt.counter) : ""
+            hasData ? displayRuntime(b.name, bt) : ""
           ];
         }
       }
@@ -743,6 +843,16 @@ export default function App() {
             <Database className="w-4 h-4" /> Tarik CSR Google Sheets
           </button>
 
+          {activeMenu === 'SHIFT' && (
+            <button
+              onClick={async () => { setIsLoading(true); await tarikRuntime(); setIsLoading(false); }}
+              disabled={isLoading}
+              className="flex items-center gap-2 bg-[#70ad47] hover:bg-[#5b9038] text-white px-4 py-2.5 rounded-xl font-medium text-sm shadow transition disabled:opacity-50"
+            >
+              <Database className="w-4 h-4" /> Tarik Runtime ISM Proper
+            </button>
+          )}
+
           {activeMenu === 'ISM' && (
             <button
               onClick={tarikFOrBa}
@@ -837,7 +947,7 @@ export default function App() {
                   const status = b.defaultStatus || (batches.length ? "ON" : "OFF");
 
                   return Array.from({ length: rows }).map((_, r) => {
-                    const bt = batches[r] || { wo: "", batch: "", item: "", cek: "", status: "", counter: "", ket: "", isCarryOver: false };
+                    const bt = batches[r] || { wo: "", batch: "", item: "", cek: "", status: "", counter: "", runtime: "", ket: "", isCarryOver: false };
                     const hasBatch = Boolean(bt.batch);
                     const woDisplay = activeMenu === 'SHIFT' ? getFourDigitWO(bt.wo) : bt.wo;
                     const cekCls = hasBatch ? (bt.cek ? "bg-[#e2efda]" : "bg-[#fde2e2]") : "";
@@ -904,7 +1014,7 @@ export default function App() {
                         </td>
                         {activeMenu === 'SHIFT' && (
                           <td className="p-1.5 border border-gray-300 bg-gray-50 text-center text-xs font-medium text-gray-700">
-                            {calcTotalRuntime(b.name, bt.counter)}
+                            {displayRuntime(b.name, bt)}
                           </td>
                         )}
                       </tr>
@@ -940,7 +1050,7 @@ export default function App() {
               <p className="text-xs text-gray-600 leading-relaxed">
                 {activeMenu === 'ISM' 
                   ? 'Unggah file Report Monitoring untuk mencocokkan Status.'
-                  : 'Unggah file Report Infoshift Fillpack untuk mengisi kolom Counter dari Qty Counter/Batch sesuai nomer batch.'}
+                  : 'Unggah file Report Infoshift Fillpack untuk mengisi kolom Counter dari Qty Counter/Batch sesuai nomer batch. Batch yang tidak ada counter-nya: counter dikosongkan dan TOTAL RUNTIME diisi langsung dari ISM_Proper SharePoint.'}
               </p>
             </div>
           </div>
