@@ -154,6 +154,11 @@ export default function App() {
     if (m) return "10 LINE " + (+m[1]);
     if (/korsch/i.test(str)) return "FORMING KORSCH";
     if (/jcmco/i.test(str)) return "FORMING JCMCO";
+    // Kode mesin di ISM_Proper: F TBLT = forming tablet,
+    // PACK MANUAL = packing tablet sweetener, P OMAGSTICK = packing OMAG.
+    if (/f\s*tblt|forming\s*tablet/i.test(str)) return "FORMING KORSCH";
+    if (/pack\s*manual/i.test(str)) return "PACKING TABLET SWEETENER";
+    if (/omagstick|p\s*omag/i.test(str)) return activeMenu === 'SHIFT' ? "PACKING OMAG" : "Packing OMAG";
     if (/tablet|sweetener/i.test(str)) return "PACKING TABLET SWEETENER";
     if (/bongkar/i.test(str)) return "BONGKAR";
     if (/sortir/i.test(str)) return "SORTIR";
@@ -516,7 +521,8 @@ export default function App() {
           const item = produkCol >= 0 ? String(row[produkCol] ?? "").trim() : "";
           const mesin = mesinCol >= 0 ? String(row[mesinCol] ?? "").trim() : "";
           const blockName = mapMesinCSR(mesin || sn);
-          if (properBlocks.includes(blockName) && (wo || batch)) {
+          // Kode sheet CPF_/CPP_ bukan nama mesin blok proper.
+          if (properBlocks.includes(blockName) && !/^(cpf|cpp)[_ ]/i.test(mesin || sn) && (wo || batch)) {
             if (!properRows[blockName]) properRows[blockName] = [];
             const list = properRows[blockName];
             const dup = list.findIndex(x => x.wo === wo && x.batch === batch);
