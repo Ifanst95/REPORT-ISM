@@ -539,7 +539,12 @@ export default function App() {
           const sheetName = sheetCol >= 0 ? String(row[sheetCol] ?? "").trim() : "";
           const rowTanggalRaw = tanggalCol >= 0 ? row[tanggalCol] : "";
           const rowShift = shiftCol >= 0 ? String(row[shiftCol] ?? "").trim() : "";
-          const blockName = mapMesinCSR(mesin || sn);
+          // Sheet khusus menentukan blok: baris CPT_Forming nama mesinnya
+          // "Gravity Feeder" di ISM_Proper, bukan FORMING KORSCH, jadi
+          // pemetaan dari nama mesin saja membuat datanya tidak masuk.
+          const blockName = /^cpt[_ ]?forming$/i.test(sheetName) ? "FORMING KORSCH"
+            : /^cpp[_ ]?tablet$/i.test(sheetName) ? "PACKING TABLET SWEETENER"
+            : mapMesinCSR(mesin || sn);
           // Kode sheet CPF_/CPP_ bukan nama mesin blok proper.
           if (properBlocks.includes(blockName) && !/^(cpf|cpp)[_ ]/i.test(mesin || sn) && (wo || batch)) {
             // Ifan (30 Des 2026): FORMING KORSCH memakai sheet CPT_Forming
