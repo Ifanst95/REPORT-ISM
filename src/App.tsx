@@ -229,7 +229,8 @@ export default function App() {
 
   // Ifan (30 Des 2026): satuan runtime FORMING KORSCH khusus menit;
   // TOTAL RUNTIME PACKING TABLET SWEETENER diisi Jumlah Box Packing
-  // ISM_Proper CPP_TABLET apa adanya. Keduanya tidak dihitung dari counter.
+  // ISM_Proper CPP_TABLET, lalu dibagi 60 di displayRuntime.
+  // Keduanya tidak dihitung dari counter.
   const isRuntimeMinutesBlock = (machineName: string): boolean =>
     machineName === "FORMING KORSCH" || machineName === "PACKING TABLET SWEETENER";
   const formatRuntimeMinutes = (raw: any): string => {
@@ -282,15 +283,37 @@ export default function App() {
     return Number.isFinite(num) ? String(Math.round(num)) : str;
   };
 
+  // Ifan (30 Des 2026): data Runtime PACKING TABLET SWEETENER dan
+  // PACKING OMAG dibagi 60 dulu sebelum masuk web (preview dan Excel
+  // sama-sama lewat displayRuntime, jadi pembagian hanya sekali).
+  const divideRuntimeBy60 = (value: string): string => {
+    const str = String(value || "").trim();
+    if (!str) return "";
+    let normalized = str.replace(/\s/g, "");
+    if (normalized.includes(",") && normalized.includes(".")) {
+      normalized = normalized.lastIndexOf(",") > normalized.lastIndexOf(".")
+        ? normalized.replace(/\./g, "").replace(",", ".")
+        : normalized.replace(/,/g, "");
+    } else {
+      normalized = normalized.replace(",", ".");
+    }
+    const num = Number(normalized);
+    return Number.isFinite(num) ? String(num / 60) : str;
+  };
+
   // TOTAL RUNTIME: ada counter -> hitung dari counter. Tidak ada counter
   // dari Infoshift Fillpack -> counter kosong, runtime dari ISM_Proper.
   const displayRuntime = (machineName: string, bt: BatchItem): string => {
-    if (isRuntimeMinutesBlock(machineName)) return roundRuntime(bt.runtime || "");
+    const upper = machineName.toUpperCase();
+    const div60 = upper === "PACKING TABLET SWEETENER" || upper === "PACKING OMAG";
+    const finalize = (v: string): string =>
+      roundRuntime(div60 ? divideRuntimeBy60(v) : v);
+    if (isRuntimeMinutesBlock(machineName)) return finalize(bt.runtime || "");
     if (String(bt.counter || "").trim()) {
       const calc = calcTotalRuntime(machineName, bt.counter);
-      if (calc) return roundRuntime(calc);
+      if (calc) return finalize(calc);
     }
-    return roundRuntime(bt.runtime || "");
+    return finalize(bt.runtime || "");
   };
 
   // ISM_Proper: CPF6L untuk 6 LINE C01-C19, CPF10L untuk 10 Line 1-4
