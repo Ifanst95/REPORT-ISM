@@ -6,7 +6,8 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 const CSR_SPREADSHEET_ID = "1rgFh6Tnu9M0QZPCorwUBXtnzMz4G5UPj88zFq9d-lIk";
 const CSR_PIVOT_URL = `https://docs.google.com/spreadsheets/d/${CSR_SPREADSHEET_ID}/gviz/tq?tqx=out:csv&gid=465219192`;
-const FORBA_URL = process.env.FORBA_SHARE_URL || "https://drive.google.com/uc?export=download&id=1FHCeb1bLkdLWyQNAp5jiqgg-lxC15IZh"; // mirror fOrBa di Google Drive, disinkronkan berkala dari SharePoint
+const FORBA_SHAREPOINT_URL = process.env.FORBA_SHAREPOINT_URL || "https://nutrifoodindonesia.sharepoint.com/:x:/r/sites/GRBPlantInformation/_layouts/15/Doc.aspx?sourcedoc=%7B83B49353-B8B7-4F61-BC43-5C7B728F2FF8%7D&file=fOrBa.xlsx&action=default&mobileredirect=true&share=cQpTk7SDt7hhT7xDXHtyjy_4EgUDGxoWLJB2FfJTYqGvEHcSdA";
+const FORBA_URL = process.env.FORBA_SHARE_URL || "https://drive.google.com/uc?export=download&id=1FHCeb1bLkdLWyQNAp5jiqgg-lxC15IZh"; // cadangan: mirror fOrBa di Google Drive
 const RUNTIME_URL = process.env.RUNTIME_SHARE_URL || "https://drive.google.com/uc?export=download&id=1s_Q8TYNBow4NX3Qmg5c5nBWiyUTlxVlb"; // mirror ISM_Proper (runtime) di Google Drive, disinkronkan berkala dari SharePoint
 
 function parseCSVRows(text: string): string[][] {
@@ -173,13 +174,22 @@ async function fetchXlsxBuffer(sourceUrl: string): Promise<Buffer | null> {
   return null;
 }
 
-// API Endpoint to fetch fOrBa data (mirror Drive hasil sinkronisasi SharePoint)
+// API Endpoint CEK BAUT: tarik fOrBa SharePoint langsung saat tombol
+// ditekan (live, tanpa menunggu sinkronisasi). Bila SharePoint meminta
+// login akun Nutrifood, server tidak punya sesi login itu, jadi dipakai
+// mirror cadangan dan sumbernya dilaporkan apa adanya lewat header.
 app.get('/api/fetch-forba', async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+  const live = await fetchXlsxBuffer(FORBA_SHAREPOINT_URL);
+  if (live) {
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('X-Forba-Source', 'sharepoint-live');
+    return res.send(live);
+  }
   const buf = await fetchXlsxBuffer(FORBA_URL);
   if (buf) {
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    // CEK BAUT harus selalu data sinkronisasi terbaru, jangan dari cache.
-    res.setHeader('Cache-Control', 'no-store, max-age=0');
+    res.setHeader('X-Forba-Source', 'mirror-login-sharepoint');
     return res.send(buf);
   }
   // SharePoint meminta login akun Nutrifood, server tidak bisa menariknya.

@@ -642,7 +642,10 @@ export default function App() {
         throw new Error(errDetail);
       }
       const buf = await res.arrayBuffer();
-      return prosesFOrBa(buf, "link fOrBa SharePoint");
+      const sumber = res.headers.get('X-Forba-Source') === 'sharepoint-live'
+        ? "fOrBa SharePoint live"
+        : "fOrBa (SharePoint minta login, memakai data sinkronisasi terakhir)";
+      return prosesFOrBa(buf, sumber);
     } catch (e: any) {
       setMsg(`Tarik fOrBa gagal: ${e.message}`);
       return false;
