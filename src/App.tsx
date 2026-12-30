@@ -567,6 +567,18 @@ export default function App() {
       // PACKING OMAG dikosongkan saja, jangan diisi dari mana pun.
       const properBlocks = ["FORMING KORSCH", "PACKING TABLET SWEETENER"];
       const properRows: Record<string, { wo: string; batch: string; item: string; runtimeMin: string; jumlahSdm: string; jumlahBoxPacking: string }[]> = {};
+      // CPF6L/CPF10L di ISM_Proper: baris detail membawa Tanggal+Shift
+      // (runtime kosong), baris ringkasan per No. WO membawa Durasi
+      // (Runtime) tanpa tanggal/shift. Keduanya dicocokkan per WO.
+      const cpfDetailWO = new Set<string>();
+      const cpfRuntimeRows: { sheet: string; wo: string; runtime: string; dated: boolean }[] = [];
+      const cpfDateShiftMatch = (rowTanggalRaw: any, rowShift: string): boolean => {
+        const shNum = String(rowShift || "").match(/\d+/);
+        if (!shNum || Number(shNum[0]) !== Number(shift)) return false;
+        const d = parseJamPasang(rowTanggalRaw);
+        const pp = tanggal.split("-").map(Number);
+        return !!d && d.getFullYear() === pp[0] && d.getMonth() + 1 === pp[1] && d.getDate() === pp[2];
+      };
       wb.SheetNames.forEach(sn => {
         const data = XLSX.utils.sheet_to_json<any[]>(wb.Sheets[sn], { header: 1, raw: true, defval: "" });
         let headerIdx = -1, batchCol = -1, woCol = -1, runtimeCol = -1, mesinCol = -1, produkCol = -1, sheetCol = -1, tanggalCol = -1, shiftCol = -1, sdmCol = -1, boxCol = -1;
@@ -645,6 +657,11 @@ export default function App() {
               else list.push(entry);
             }
           }
+          const cpfSheetRow = /^cpf6l$/i.test(sheetName) ? "CPF6L" : /^cpf10l$/i.test(sheetName) ? "CPF10L" : "";
+          if (cpfSheetRow && wo && cpfDateShiftMatch(rowTanggalRaw, rowShift)) {
+            cpfDetailWO.add(`${cpfSheetRow}|${normalizeWO(wo)}`);
+            cpfDetailWO.add(`${cpfSheetRow}|${getFourDigitWO(normalizeWO(wo))}`);
+          }
           const runtime = runtimeCol >= 0 ? formatRuntime(row[runtimeCol]) : "";
           if (!runtime) return;
           const batchKey = normalizeBatchKey(batch);
@@ -652,23 +669,9 @@ export default function App() {
           // CPF6L/CPF10L: hanya tanggal+shift yang dipilih di web,
           // Durasi (Runtime) dijumlahkan per No. WO (beberapa baris
           // kegiatan per WO), kunci khusus supaya tidak tertukar grup.
-          const cpfSheet = /^cpf6l$/i.test(sheetName) ? "CPF6L" : /^cpf10l$/i.test(sheetName) ? "CPF10L" : "";
-          if (cpfSheet) {
-            const shNum = rowShift.match(/\d+/);
-            if (!shNum || Number(shNum[0]) !== Number(shift)) return;
-            const d = parseJamPasang(rowTanggalRaw);
-            const pp = tanggal.split("-").map(Number);
-            if (!d || d.getFullYear() !== pp[0] || d.getMonth() + 1 !== pp[1] || d.getDate() !== pp[2]) return;
+          if (cpfSheetRow) {
             if (!woKey) return;
-            const add = (key: string) => {
-              const prev = parseFloat(map[key] || "0");
-              const total = (isNaN(prev) ? 0 : prev) + parseFloat(runtime);
-              map[key] = total % 1 === 0 ? String(total) : total.toFixed(2);
-            };
-            add(`CPF:${cpfSheet}|WO:${woKey}`);
-            const four = getFourDigitWO(woKey);
-            if (four !== woKey) add(`CPF:${cpfSheet}|WO:${four}`);
-            rows++;
+            cpfRuntimeRows.push({ sheet: cpfSheetRow, wo: woKey, runtime, dated: cpfDateShiftMatch(rowTanggalRaw, rowShift) });
             return;
           }
           const group = runtimeGroup(mesin || sn);
@@ -677,6 +680,20 @@ export default function App() {
           if (woKey) { map["WO:" + woKey] = runtime; map["WO:" + getFourDigitWO(woKey)] = runtime; }
           if (batchKey || woKey) rows++;
         });
+      });
+      // Runtime CPF diterima bila barisnya sendiri tanggal+shift cocok,
+      // atau No. WO-nya ada di baris detail CPF tanggal+shift terpilih.
+      cpfRuntimeRows.forEach(r => {
+        if (!r.dated && !cpfDetailWO.has(`${r.sheet}|${r.wo}`) && !cpfDetailWO.has(`${r.sheet}|${getFourDigitWO(r.wo)}`)) return;
+        const add = (key: string) => {
+          const prev = parseFloat(map[key] || "0");
+          const total = (isNaN(prev) ? 0 : prev) + parseFloat(r.runtime);
+          map[key] = total % 1 === 0 ? String(total) : total.toFixed(2);
+        };
+        add(`CPF:${r.sheet}|WO:${r.wo}`);
+        const four = getFourDigitWO(r.wo);
+        if (four !== r.wo) add(`CPF:${r.sheet}|WO:${four}`);
+        rows++;
       });
       runtimeMapRef.current = map;
       let filled = 0;
