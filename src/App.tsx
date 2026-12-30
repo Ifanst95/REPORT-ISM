@@ -249,7 +249,7 @@ export default function App() {
   };
 
   // Ifan (30 Des 2026): satuan runtime FORMING KORSCH khusus menit;
-  // TOTAL RUNTIME PACKING TABLET SWEETENER dari Jumlah Box Packing
+  // TOTAL RUNTIME PACKING TABLET SWEETENER dari Jumlah_SDM
   // ISM_Proper CPP_TABLET per shift, dibulatkan di displayRuntime.
   // Keduanya tidak dihitung dari counter.
   const isRuntimeMinutesBlock = (machineName: string): boolean =>
@@ -350,7 +350,7 @@ export default function App() {
     // dibulatkan tanpa koma di displayRuntime (tidak dibagi 60).
     if (machineName === "PACKING TABLET SWEETENER") {
       // Per shift saja, jangan per hari/per WO: TOTAL RUNTIME =
-      // Jumlah Box Packing CPP_TABLET baris tanggal+shift terpilih,
+      // Jumlah_SDM CPP_TABLET baris tanggal+shift terpilih,
       // kunci WO+BATCH baris itu, tanpa cadangan WO-saja/BATCH-saja.
       const wk = normalizeWO(wo), bk = normalizeBatchKey(batch);
       if (!wk || !bk) return "";
@@ -514,7 +514,7 @@ export default function App() {
         // SWEETENER, PACKING OMAG) tidak diisi dari CSR; barisnya dari
         // ISM_Proper lewat Tarik Runtime. Tarik CSR saja sesudah Tarik
         // Runtime tidak boleh membangun ulangnya dari counter Infoshift
-        // (COUNTER TABLET = Jumlah_SDM, runtime KORSCH menit) — pertahankan
+        // (COUNTER TABLET kosong, TOTAL RUNTIME TABLET = Jumlah_SDM, runtime KORSCH menit) — pertahankan
         // baris yang sudah tertarik untuk tanggal+shift yang sama, dan
         // kosongkan bila tanggal+shift-nya beda (data basi).
         if (activeMenu === 'SHIFT' && EMPTY_SHIFT_BLOCKS.includes(b.name)) {
@@ -691,11 +691,11 @@ export default function App() {
           const sc = cells.findIndex(c => c === "sheet");
           const tc = cells.findIndex(c => c === "tanggal" || c === "date" || c === "tgl" || c.includes("tanggal"));
           const shc = cells.findIndex(c => c === "shift" || c.split(" ").includes("shift"));
-          // Jumlah_SDM ISM_Proper: COUNTER PACKING TABLET SWEETENER
-          // dan PACKING OMAG baris tanggal+shift terpilih.
+          // Jumlah_SDM ISM_Proper: TOTAL RUNTIME PACKING TABLET
+          // SWEETENER (COUNTER-nya dikosongkan) dan COUNTER PACKING
+          // OMAG baris tanggal+shift terpilih.
           const sdc = cells.findIndex(c => c === "jumlah sdm" || c.split(" ").includes("sdm"));
-          // Jumlah Box Packing ISM_Proper: TOTAL RUNTIME PACKING
-          // TABLET SWEETENER (CPP_TABLET) dan PACKING OMAG.
+          // Jumlah Box Packing ISM_Proper: TOTAL RUNTIME PACKING OMAG.
           const bxc = cells.findIndex(c => c === "jumlah box packing" || (c.split(" ").includes("box") && c.split(" ").includes("packing")));
           // Jam Selesai kegiatan (mirror ISM_Proper): batas tarikan
           // TOTAL RUNTIME PACKING TABLET SWEETENER shift 1 pas sampai
@@ -766,8 +766,8 @@ export default function App() {
             cpfDetailWO.add(`${cpfSheetRow}|${normalizeWO(wo)}`);
             cpfDetailWO.add(`${cpfSheetRow}|${getFourDigitWO(normalizeWO(wo))}`);
           }
-          // Runtime packing per No WO/No BATCH: TABLET dari Jumlah
-          // Box Packing CPP_TABLET (Ifan 30 Des 2026) pada
+          // Runtime packing per No WO/No BATCH: TABLET dari Jumlah_SDM
+          // CPP_TABLET (Ifan 30 Des 2026) pada
           // tanggal+shift terpilih saja; OMAG dari Jumlah Box Packing
           // CPP OMAG_V2, cadangan Durasi (Runtime) dalam menit.
           const packingBlock = /^cpp[_ ]?tablet$/i.test(sheetName) ? "PACKING TABLET SWEETENER"
@@ -780,8 +780,10 @@ export default function App() {
             }
             const boxRaw2 = boxCol >= 0 ? row[boxCol] : "";
             const boxNum2 = boxRaw2 === null || boxRaw2 === undefined || String(boxRaw2).trim() === "" ? NaN : Number(String(boxRaw2).replace(",", "."));
+            const sdmRaw2 = sdmCol >= 0 ? row[sdmCol] : "";
+            const sdmNum2 = sdmRaw2 === null || sdmRaw2 === undefined || String(sdmRaw2).trim() === "" ? NaN : Number(String(sdmRaw2).replace(",", "."));
             const minVal = runtimeCol >= 0 ? parseFloat(formatRuntimeMinutes(row[runtimeCol])) : NaN;
-            const value = packingBlock === "PACKING TABLET SWEETENER" ? boxNum2 : (!isNaN(boxNum2) ? boxNum2 : minVal);
+            const value = packingBlock === "PACKING TABLET SWEETENER" ? sdmNum2 : (!isNaN(boxNum2) ? boxNum2 : minVal);
             // PACKING TABLET SWEETENER per shift saja (Ifan 30 Des
             // 2026): baris CPP_TABLET yang tanggal+shift-nya tidak
             // sama dengan isian web tidak masuk sama sekali, termasuk
@@ -877,15 +879,15 @@ export default function App() {
               item: x.item,
               cek: x.item,
               status: "",
-              // COUNTER PACKING TABLET SWEETENER dan PACKING OMAG =
-              // Jumlah_SDM ISM_Proper baris tanggal+shift terpilih
-              // (Ifan 30 Des 2026); blok proper lain counter Infoshift.
-              counter: (blockName === "PACKING TABLET SWEETENER" || blockName === "PACKING OMAG") ? x.jumlahSdm : (counterMapRef.current[normalizeBatchKey(x.batch)] || ""),
-              // TOTAL RUNTIME PACKING TABLET = Jumlah Box Packing
-              // CPP_TABLET per shift terpilih; PACKING OMAG juga dari
-              // Jumlah Box Packing. Dibulatkan di displayRuntime
-              // (tidak dibagi 60, kosong bila box belum terisi).
-              runtime: blockName === "PACKING TABLET SWEETENER" ? (runtimeFor(x.batch, x.wo, blockName) || x.jumlahBoxPacking) : blockName === "PACKING OMAG" ? (runtimeFor(x.batch, x.wo, blockName) || x.jumlahBoxPacking || x.runtimeMin) : (x.runtimeMin || (isRuntimeMinutesBlock(blockName) ? "" : runtimeFor(x.batch, x.wo, blockName))),
+              // COUNTER PACKING TABLET SWEETENER dikosongkan (Ifan
+              // 30 Des 2026); COUNTER PACKING OMAG = Jumlah_SDM
+              // ISM_Proper; blok proper lain counter Infoshift.
+              counter: blockName === "PACKING TABLET SWEETENER" ? "" : blockName === "PACKING OMAG" ? x.jumlahSdm : (counterMapRef.current[normalizeBatchKey(x.batch)] || ""),
+              // TOTAL RUNTIME PACKING TABLET = Jumlah_SDM CPP_TABLET
+              // per shift terpilih; PACKING OMAG dari Jumlah Box
+              // Packing. Dibulatkan di displayRuntime (tidak dibagi
+              // 60, kosong bila Jumlah_SDM belum terisi).
+              runtime: blockName === "PACKING TABLET SWEETENER" ? (runtimeFor(x.batch, x.wo, blockName) || x.jumlahSdm) : blockName === "PACKING OMAG" ? (runtimeFor(x.batch, x.wo, blockName) || x.jumlahBoxPacking || x.runtimeMin) : (x.runtimeMin || (isRuntimeMinutesBlock(blockName) ? "" : runtimeFor(x.batch, x.wo, blockName))),
               ket: "",
               isCarryOver: false,
             })),
@@ -1021,7 +1023,7 @@ export default function App() {
       const updatedState = stateRef.current.map((block, bi) => ({
         // Blok proper REPORT SHIFT barisnya dari ISM_Proper; upload
         // Infoshift tidak menimpa COUNTER/runtime-nya (COUNTER TABLET
-        // Jumlah_SDM, bukan counter Infoshift), Tarik Runtime sesudah
+        // kosong, TOTAL RUNTIME TABLET Jumlah_SDM), Tarik Runtime sesudah
         // upload mengisi ulang per tanggal+shift.
         batches: activeMenu === 'SHIFT' && EMPTY_SHIFT_BLOCKS.includes(BLOCKS[bi]?.name || "") ? [] : activeMenu === 'SHIFT' && PROPER_SHIFT_BLOCKS.includes(BLOCKS[bi]?.name || "") ? block.batches : block.batches.map(bt => {
           if (activeMenu === 'ISM') {
@@ -1144,7 +1146,8 @@ export default function App() {
         } else {
           // Ifan (30 Des 2026): data Counter mesin 6 LINE C01 sampai
           // FORMING KORSCH jangan ditampilkan pada download Excel.
-          // Counter PACKING TABLET SWEETENER (dan PACKING OMAG) tetap
+          // Counter PACKING TABLET SWEETENER dikosongkan (TOTAL
+          // RUNTIME-nya Jumlah_SDM) dan PACKING OMAG tetap
           // dimunculkan, lalu 2 kolom kosong setelah Counter sebelum
           // TOTAL RUNTIME. Blok mesin lain kolom Counter-nya kosong.
           const korschIdx = BLOCKS.findIndex(x => x.name === "FORMING KORSCH");
@@ -1157,7 +1160,7 @@ export default function App() {
             woDisplay,
             hasData ? bt.batch : "",
             hasData ? bt.item : "",
-            showCounter && hasData ? bt.counter : "",
+            showCounter && hasData && b.name !== "PACKING TABLET SWEETENER" ? bt.counter : "",
             ...extraEmptyCols,
             hasData ? displayRuntime(b.name, bt) : ""
           ];
