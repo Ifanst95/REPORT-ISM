@@ -308,7 +308,9 @@ export default function App() {
     const div60 = upper === "PACKING TABLET SWEETENER" || upper === "PACKING OMAG";
     const finalize = (v: string): string =>
       roundRuntime(div60 ? divideRuntimeBy60(v) : v);
-    if (isRuntimeMinutesBlock(machineName)) return finalize(bt.runtime || "");
+    // Runtime packing selalu dari ISM_Proper per No WO/No BATCH,
+    // tidak dihitung dari counter (Jumlah_SDM) walau counter terisi.
+    if (isRuntimeMinutesBlock(machineName) || div60) return finalize(bt.runtime || "");
     if (String(bt.counter || "").trim()) {
       const calc = calcTotalRuntime(machineName, bt.counter);
       if (calc) return finalize(calc);
@@ -482,10 +484,11 @@ export default function App() {
       const lookbackHours = isMondayShift1 ? 168 : 48;
 
       let total = 0, onCount = 0;
-      const updatedState = BLOCKS.map((b) => {
-        // Koreksi Ifan (30 Des 2026): PACKING OMAG REPORT SHIFT
-        // dikosongkan saja, jangan diisi dari mana pun (termasuk CSR).
-        if (activeMenu === 'SHIFT' && b.name === "PACKING OMAG") return { batches: [] };
+      const updatedState = BLOCKS.map((b, bi) => {
+        // PACKING OMAG REPORT SHIFT tidak diisi dari CSR; barisnya dari
+        // ISM_Proper CPP OMAG_V2 lewat Tarik Runtime, jadi pertahankan
+        // baris yang sudah tertarik supaya runtime-nya tidak hilang.
+        if (activeMenu === 'SHIFT' && b.name === "PACKING OMAG") return stateRef.current[bi] || { batches: [] };
         const list = (perMesin[b.name] || []).sort((a, c) => a.jam.getTime() - c.jam.getTime());
         const before = list.filter(x => x.jam < win.start && x.jam >= new Date(win.start.getTime() - lookbackHours * 3600 * 1000));
         const during = list.filter(x => x.jam >= win.start && x.jam < win.end);
@@ -613,11 +616,12 @@ export default function App() {
       const wb = XLSX.read(buf, { type: "array", cellDates: true });
       const map: Record<string, string> = {};
       let rows = 0;
-      // Ifan (30 Des 2026): FORMING KORSCH dan PACKING TABLET SWEETENER
-      // di REPORT SHIFT diisi dari ISM_Proper langsung:
-      // NO WO = No. WO, NO BATCH = No Batch, ITEM = Nama Produk.
-      // PACKING OMAG dikosongkan saja, jangan diisi dari mana pun.
-      const properBlocks = ["FORMING KORSCH", "PACKING TABLET SWEETENER"];
+      // Ifan (30 Des 2026): FORMING KORSCH, PACKING TABLET SWEETENER,
+      // dan PACKING OMAG di REPORT SHIFT diisi dari ISM_Proper langsung:
+      // NO WO = No. WO, NO BATCH = No Batch, ITEM = Nama Produk,
+      // TOTAL RUNTIME tarikan per No WO/No BATCH. Tanpa baris ini blok
+      // PACKING OMAG selalu kosong sehingga runtime-nya tidak tertarik.
+      const properBlocks = ["FORMING KORSCH", "PACKING TABLET SWEETENER", "PACKING OMAG"];
       const properRows: Record<string, { wo: string; batch: string; item: string; runtimeMin: string; jumlahSdm: string; jumlahBoxPacking: string }[]> = {};
       // CPF6L/CPF10L di ISM_Proper: baris detail membawa Tanggal+Shift
       // (runtime kosong), baris ringkasan per No. WO membawa Durasi
@@ -673,6 +677,7 @@ export default function App() {
           // pemetaan dari nama mesin saja membuat datanya tidak masuk.
           const blockName = /^cpt[_ ]?forming$/i.test(sheetName) ? "FORMING KORSCH"
             : /^cpp[_ ]?tablet$/i.test(sheetName) ? "PACKING TABLET SWEETENER"
+            : /^cpp[_ ]?omag[_ ]?v2$/i.test(sheetName) ? "PACKING OMAG"
             : mapMesinCSR(mesin || sn);
           // Kode sheet CPF_/CPP_ bukan nama mesin blok proper.
           if (properBlocks.includes(blockName) && !/^(cpf|cpp)[_ ]/i.test(mesin || sn) && (wo || batch)) {
@@ -685,19 +690,17 @@ export default function App() {
             const properSheet: Record<string, RegExp> = {
               "FORMING KORSCH": /^cpt[_ ]?forming$/i,
               "PACKING TABLET SWEETENER": /^cpp[_ ]?tablet$/i,
+              "PACKING OMAG": /^cpp[_ ]?omag[_ ]?v2$/i,
             };
             let accept = true;
             if (properSheet[blockName]) {
-              if (sheetName && !properSheet[blockName].test(sheetName)) accept = false;
-              if (accept && rowShift) {
-                const shNum = rowShift.match(/\d+/);
-                if (!shNum || Number(shNum[0]) !== Number(shift)) accept = false;
-              }
-              if (accept && rowTanggalRaw !== "" && rowTanggalRaw !== null && rowTanggalRaw !== undefined) {
-                const d = parseJamPasang(rowTanggalRaw);
-                const p = tanggal.split("-").map(Number);
-                if (d && (d.getFullYear() !== p[0] || d.getMonth() + 1 !== p[1] || d.getDate() !== p[2])) accept = false;
-              }
+              if (!sheetName || !properSheet[blockName].test(sheetName)) accept = false;
+              // Baris blok proper wajib tanggal+shift sama dengan isian
+              // web dan punya No Batch. Baris ringkasan tanpa
+              // tanggal/batch (mis. Jumlah Box Packing CPP OMAG_V2)
+              // bukan baris blok; nilainya masuk lewat packingRuntimeRows
+              // yang dicocokkan per No WO ke baris detail tanggal+shift.
+              if (accept && (!batch || !cpfDateShiftMatch(rowTanggalRaw, rowShift))) accept = false;
             }
             if (accept) {
               if (!properRows[blockName]) properRows[blockName] = [];
@@ -705,7 +708,7 @@ export default function App() {
               const sdmRaw = sdmCol >= 0 ? row[sdmCol] : "";
               const boxRaw = boxCol >= 0 ? row[boxCol] : "";
               const boxNum = boxRaw === null || boxRaw === undefined || String(boxRaw).trim() === "" ? NaN : Number(String(boxRaw).replace(",", "."));
-              const entry = { wo, batch, item, runtimeMin: isRuntimeMinutesBlock(blockName) && runtimeCol >= 0 ? formatRuntimeMinutes(row[runtimeCol]) : "", jumlahSdm: sdmRaw === null || sdmRaw === undefined ? "" : String(sdmRaw).trim(), jumlahBoxPacking: isNaN(boxNum) ? String(boxRaw ?? "").trim() : (boxNum % 1 === 0 ? String(boxNum) : String(boxNum)) };
+              const entry = { wo, batch, item, runtimeMin: (isRuntimeMinutesBlock(blockName) || blockName === "PACKING OMAG") && runtimeCol >= 0 ? formatRuntimeMinutes(row[runtimeCol]) : "", jumlahSdm: sdmRaw === null || sdmRaw === undefined ? "" : String(sdmRaw).trim(), jumlahBoxPacking: isNaN(boxNum) ? String(boxRaw ?? "").trim() : (boxNum % 1 === 0 ? String(boxNum) : String(boxNum)) };
               const dup = list.findIndex(x => x.wo === wo && x.batch === batch);
               if (dup >= 0) list[dup] = entry;
               else list.push(entry);
@@ -717,8 +720,10 @@ export default function App() {
             cpfDetailWO.add(`${cpfSheetRow}|${getFourDigitWO(normalizeWO(wo))}`);
           }
           // Runtime packing per No WO/No BATCH: TABLET dari Jumlah Box
-          // Packing CPP_TABLET; OMAG dari Jumlah Box Packing CPP OMAG_V2
-          // (cadangan Durasi (Runtime) dalam menit bila box kosong).
+          // Packing CPP_TABLET; OMAG dari Jumlah Box Packing CPP OMAG_V2.
+          // Bila Jumlah Box Packing belum terisi di ISM_Proper, cadangan
+          // Durasi (Runtime) dalam menit supaya TOTAL RUNTIME tetap
+          // tertarik per No WO/No BATCH (mis. FNQL18XB 30 Des shift 1).
           const packingBlock = /^cpp[_ ]?tablet$/i.test(sheetName) ? "PACKING TABLET SWEETENER"
             : /^cpp[_ ]?omag[_ ]?v2$/i.test(sheetName) ? "PACKING OMAG" : "";
           if (packingBlock && (wo || batch)) {
@@ -729,7 +734,7 @@ export default function App() {
             }
             const boxRaw2 = boxCol >= 0 ? row[boxCol] : "";
             const boxNum2 = boxRaw2 === null || boxRaw2 === undefined || String(boxRaw2).trim() === "" ? NaN : Number(String(boxRaw2).replace(",", "."));
-            const minVal = packingBlock === "PACKING OMAG" && runtimeCol >= 0 ? parseFloat(formatRuntimeMinutes(row[runtimeCol])) : NaN;
+            const minVal = runtimeCol >= 0 ? parseFloat(formatRuntimeMinutes(row[runtimeCol])) : NaN;
             const value = !isNaN(boxNum2) ? boxNum2 : minVal;
             if (!isNaN(value) && value > 0) packingRuntimeRows.push({ block: packingBlock, wo: normalizeWO(wo), batch: normalizeBatchKey(batch), value, dated });
           }
@@ -782,11 +787,6 @@ export default function App() {
       let properFilled = 0;
       const updatedState = stateRef.current.map((block, bi) => {
         const blockName = BLOCKS[bi]?.name || "";
-        // PACKING OMAG REPORT SHIFT dikosongkan, tidak diisi otomatis;
-        // baris yang sudah ada hanya diisi runtime per No WO/No BATCH.
-        if (activeMenu === 'SHIFT' && blockName === "PACKING OMAG") {
-          return { batches: block.batches.map(bt => ({ ...bt, runtime: runtimeFor(bt.batch, bt.wo, blockName) || bt.runtime })) };
-        }
         // Blok proper: ganti isi blok dengan baris ISM_Proper terbaru
         // (maksimal sejumlah slot blok), counter/runtime tetap dicocokkan.
         if (activeMenu === 'SHIFT' && properRows[blockName]?.length) {
@@ -799,12 +799,13 @@ export default function App() {
               item: x.item,
               cek: x.item,
               status: "",
-              // COUNTER PACKING TABLET SWEETENER = Jumlah_SDM ISM_Proper
-              // CPP_TABLET; blok proper lain tetap counter Infoshift.
-              counter: blockName === "PACKING TABLET SWEETENER" ? x.jumlahSdm : (counterMapRef.current[normalizeBatchKey(x.batch)] || ""),
-              // Runtime blok sheet-khusus (CPT_Forming/CPP_TABLET) hanya
-              // dari sheet itu; kosong bila sheet itu tidak ada runtime-nya.
-              runtime: blockName === "PACKING TABLET SWEETENER" ? (runtimeFor(x.batch, x.wo, blockName) || x.jumlahBoxPacking) : (x.runtimeMin || (isRuntimeMinutesBlock(blockName) ? "" : runtimeFor(x.batch, x.wo, blockName))),
+              // COUNTER packing = Jumlah_SDM ISM_Proper; blok proper
+              // lain tetap counter Infoshift.
+              counter: (blockName === "PACKING TABLET SWEETENER" || blockName === "PACKING OMAG") ? x.jumlahSdm : (counterMapRef.current[normalizeBatchKey(x.batch)] || ""),
+              // TOTAL RUNTIME packing tarikan per No WO/No BATCH dari
+              // sheet-nya (Jumlah Box Packing, cadangan Durasi menit),
+              // dibagi 60 dan dibulatkan di displayRuntime.
+              runtime: (blockName === "PACKING TABLET SWEETENER" || blockName === "PACKING OMAG") ? (runtimeFor(x.batch, x.wo, blockName) || x.jumlahBoxPacking || x.runtimeMin) : (x.runtimeMin || (isRuntimeMinutesBlock(blockName) ? "" : runtimeFor(x.batch, x.wo, blockName))),
               ket: "",
               isCarryOver: false,
             })),
@@ -812,7 +813,8 @@ export default function App() {
         }
         return {
           batches: block.batches.map(bt => {
-            const runtime = runtimeFor(bt.batch, bt.wo, blockName);
+            const runtime = runtimeFor(bt.batch, bt.wo, blockName) ||
+              ((blockName === "PACKING TABLET SWEETENER" || blockName === "PACKING OMAG") ? bt.runtime : "");
             // Infoshift Fillpack tidak ada untuk 6/10 Line ini:
             // COUNTER dikosongkan, runtime dari CPF6L/CPF10L.
             const noInfoshift = !!cpfSheetFor(blockName) && infoshiftUploadedRef.current &&
@@ -826,7 +828,7 @@ export default function App() {
       stateRef.current = updatedState;
       setState(updatedState);
       addMsg(`Runtime ISM_Proper terbaca: ${rows} baris, ${filled} batch tanpa counter terisi runtime-nya.` +
-        (properFilled ? ` FORMING KORSCH/PACKING TABLET SWEETENER terisi ${properFilled} baris dari ISM_Proper (No. WO, No Batch, Nama Produk).` : ""));
+        (properFilled ? ` FORMING KORSCH/PACKING TABLET SWEETENER/PACKING OMAG terisi ${properFilled} baris dari ISM_Proper (No. WO, No Batch, Nama Produk, TOTAL RUNTIME per No WO/No BATCH).` : ""));
       return true;
     } catch (e: any) {
       addMsg(`Tarik runtime ISM_Proper gagal: ${e.message}`);
@@ -929,8 +931,10 @@ export default function App() {
       }
 
       const updatedState = stateRef.current.map((block, bi) => ({
-        // PACKING OMAG REPORT SHIFT dikosongkan, tidak diisi dari mana pun.
-        batches: activeMenu === 'SHIFT' && BLOCKS[bi]?.name === "PACKING OMAG" ? [] : block.batches.map(bt => {
+        // PACKING OMAG REPORT SHIFT barisnya dari ISM_Proper CPP
+        // OMAG_V2; upload Infoshift tidak mengosongkannya, Tarik
+        // Runtime sesudah upload mengisi ulang per No WO/No BATCH.
+        batches: activeMenu === 'SHIFT' && BLOCKS[bi]?.name === "PACKING OMAG" ? block.batches : block.batches.map(bt => {
           if (activeMenu === 'ISM') {
             const key = normalizeWO(bt.wo);
             if (key && statusMap[key]) {
