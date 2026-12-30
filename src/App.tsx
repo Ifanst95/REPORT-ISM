@@ -362,7 +362,7 @@ export default function App() {
     return isRuntimeMinutesBlock(machineName) && found ? formatRuntimeMinutes(found) : found;
   };
 
-  // Ifan (30 Des 2026): COUNTER PACKING TABLET SWEETENER tarikan dari
+  // Ifan (30 Des 2026): TOTAL RUNTIME PACKING TABLET SWEETENER dari
   // ISM_Proper kolom Durasi (Runtime) sheet CPP_TABLET, dicocokkan
   // WO BY CSR di web dengan No. WO di ISM_Proper (termasuk format
   // 4 digit). Dibaca per shift saja, jangan per hari atau per WO:
@@ -854,10 +854,10 @@ export default function App() {
               item: x.item,
               cek: x.item,
               status: "",
-              // COUNTER PACKING TABLET = Durasi (Runtime) CPP_TABLET
-              // dicocokkan WO BY CSR = No. WO ISM_Proper; PACKING OMAG
-              // tetap Jumlah_SDM; blok proper lain counter Infoshift.
-              counter: blockName === "PACKING TABLET SWEETENER" ? (packingTabletCounterFor(x.wo, x.batch) || roundRuntime(x.runtimeMin)) : blockName === "PACKING OMAG" ? x.jumlahSdm : (counterMapRef.current[normalizeBatchKey(x.batch)] || ""),
+              // COUNTER PACKING TABLET SWEETENER dan PACKING OMAG =
+              // Jumlah_SDM ISM_Proper baris tanggal+shift terpilih
+              // (Ifan 30 Des 2026); blok proper lain counter Infoshift.
+              counter: (blockName === "PACKING TABLET SWEETENER" || blockName === "PACKING OMAG") ? x.jumlahSdm : (counterMapRef.current[normalizeBatchKey(x.batch)] || ""),
               // TOTAL RUNTIME PACKING TABLET = Durasi (Runtime)
               // CPP_TABLET per WO BY CSR = No. WO pada shift terpilih;
               // PACKING OMAG dari Jumlah Box Packing. Dibulatkan di
@@ -883,10 +883,7 @@ export default function App() {
             // COUNTER dikosongkan, runtime dari CPF6L/CPF10L.
             const noInfoshift = !!cpfSheetFor(blockName) && infoshiftUploadedRef.current &&
               !counterMapRef.current[normalizeBatchKey(bt.batch)];
-            // COUNTER PACKING TABLET dari Durasi (Runtime) CPP_TABLET
-            // per WO BY CSR = No. WO, menimpa counter lama/Jumlah_SDM.
-            const tabletCounter = blockName === "PACKING TABLET SWEETENER" ? packingTabletCounterFor(bt.wo, bt.batch) : "";
-            const counter = tabletCounter || (noInfoshift ? "" : bt.counter);
+            const counter = noInfoshift ? "" : bt.counter;
             if (runtime && !String(counter || "").trim()) filled++;
             return { ...bt, counter, runtime };
           }),
