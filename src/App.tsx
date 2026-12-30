@@ -28,6 +28,7 @@ interface BatchItem {
   status: string; // STATUS REPORT PORTAL (Report ISM)
   counter: string; // COUNTER dari Qty Counter/Batch (Report SHIFT)
   runtime: string; // TOTAL RUNTIME langsung dari ISM_Proper, dipakai bila counter kosong
+  jumlahBox: string; // JUMLAH BOX samping TOTAL RUNTIME (PACKING TABLET SWEETENER dari Jumlah Box Packing ISM_Proper)
   ket: string;
   isCarryOver: boolean;
 }
@@ -558,6 +559,7 @@ export default function App() {
           status: statusMapRef.current[normalizeWO(x.wo)] || "",
           counter: counterMapRef.current[normalizeBatchKey(x.batch)] || "",
           runtime: runtimeFor(x.batch, x.wo, b.name),
+          jumlahBox: "",
           ket: "",
           isCarryOver: x.isCarryOver
         }));
@@ -888,6 +890,10 @@ export default function App() {
               // Packing. Dibulatkan di displayRuntime (tidak dibagi
               // 60, kosong bila Jumlah_SDM belum terisi).
               runtime: blockName === "PACKING TABLET SWEETENER" ? (runtimeFor(x.batch, x.wo, blockName) || x.jumlahSdm) : blockName === "PACKING OMAG" ? (runtimeFor(x.batch, x.wo, blockName) || x.jumlahBoxPacking || x.runtimeMin) : (x.runtimeMin || (isRuntimeMinutesBlock(blockName) ? "" : runtimeFor(x.batch, x.wo, blockName))),
+              // JUMLAH BOX (Ifan 30 Des 2026): kolom di samping TOTAL
+              // RUNTIME; PACKING TABLET SWEETENER dari Jumlah Box
+              // Packing ISM_Proper sheet CPP_TABLET per shift terpilih.
+              jumlahBox: blockName === "PACKING TABLET SWEETENER" ? x.jumlahBoxPacking : "",
               ket: "",
               isCarryOver: false,
             })),
@@ -1084,7 +1090,7 @@ export default function App() {
       const copy = [...prev];
       const batches = [...copy[blockIdx].batches];
       while (batches.length <= batchIdx) {
-        batches.push({ wo: "", batch: "", item: "", cek: "", status: "", counter: "", runtime: "", ket: "", isCarryOver: false });
+        batches.push({ wo: "", batch: "", item: "", cek: "", status: "", counter: "", runtime: "", jumlahBox: "", ket: "", isCarryOver: false });
       }
       batches[batchIdx] = { ...batches[batchIdx], [field]: val };
       copy[blockIdx] = { batches };
@@ -1106,7 +1112,7 @@ export default function App() {
     if (activeMenu === 'ISM') {
       aoa[4] = ["MESIN", "STATUS MESIN \nON/OFF", "NO WO BY CSR", "NO BATCH", "CEK BAUT AWAL SHIFT ATAU GANTI BATCH", "STATUS REPORT PORTAL"];
     } else {
-      aoa[4] = ["MESIN", "NO WO BY CSR", "NO BATCH", "ITEM", "COUNTER", "TOTAL RUNTIME"];
+      aoa[4] = ["MESIN", "NO WO BY CSR", "NO BATCH", "ITEM", "COUNTER", "TOTAL RUNTIME", "JUMLAH BOX"];
     }
 
     const merges: XLSX.Range[] = [];
@@ -1162,7 +1168,10 @@ export default function App() {
             hasData ? bt.item : "",
             showCounter && hasData && b.name !== "PACKING TABLET SWEETENER" ? bt.counter : "",
             ...extraEmptyCols,
-            hasData ? displayRuntime(b.name, bt) : ""
+            hasData ? displayRuntime(b.name, bt) : "",
+            // JUMLAH BOX di samping TOTAL RUNTIME: PACKING TABLET
+            // SWEETENER dari Jumlah Box Packing ISM_Proper.
+            hasData && b.name === "PACKING TABLET SWEETENER" ? (bt.jumlahBox || "") : ""
           ];
         }
       }
@@ -1178,7 +1187,7 @@ export default function App() {
     } else {
       ws["!cols"] = [
         { wch: 24.08 }, { wch: 19.5 }, { wch: 13.86 }, { wch: 35 },
-        { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 18 }
+        { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 18 }
       ];
     }
 
@@ -1406,26 +1415,27 @@ export default function App() {
                   <th className="p-2 border border-gray-400 text-center">{activeMenu === 'ISM' ? 'CEK BAUT (AWAL SHIFT / GANTI BATCH)' : 'ITEM'}</th>
                   <th className="p-2 border border-gray-400 text-center">{activeMenu === 'ISM' ? 'STATUS REPORT PORTAL' : 'COUNTER'}</th>
                   {activeMenu === 'SHIFT' && <th className="p-2 border border-gray-400 text-center">TOTAL RUNTIME</th>}
+                  {activeMenu === 'SHIFT' && <th className="p-2 border border-gray-400 text-center">JUMLAH BOX</th>}
                 </tr>
               </thead>
               <tbody>
                 <tr className="bg-gray-50">
                   <td className="p-2 border border-gray-300 text-center text-gray-500 font-mono">1</td>
                   <td colSpan={activeMenu === 'ISM' ? 2 : 1} className="p-2 border border-gray-300 font-bold">TANGGAL</td>
-                  <td colSpan={activeMenu === 'ISM' ? 4 : 5} className="p-2 border border-gray-300 font-medium">{tanggal}</td>
+                  <td colSpan={activeMenu === 'ISM' ? 4 : 6} className="p-2 border border-gray-300 font-medium">{tanggal}</td>
                 </tr>
                 <tr className="bg-gray-50">
                   <td className="p-2 border border-gray-300 text-center text-gray-500 font-mono">2</td>
                   <td colSpan={activeMenu === 'ISM' ? 2 : 1} className="p-2 border border-gray-300 font-bold">SHIFT</td>
-                  <td colSpan={activeMenu === 'ISM' ? 4 : 5} className="p-2 border border-gray-300 font-medium">{shift}</td>
+                  <td colSpan={activeMenu === 'ISM' ? 4 : 6} className="p-2 border border-gray-300 font-medium">{shift}</td>
                 </tr>
                 <tr className="bg-gray-50">
                   <td className="p-2 border border-gray-300 text-center text-gray-500 font-mono">3</td>
                   <td colSpan={activeMenu === 'ISM' ? 2 : 1} className="p-2 border border-gray-300 font-bold">PENANGGUNG JAWAB</td>
-                  <td colSpan={activeMenu === 'ISM' ? 4 : 5} className="p-2 border border-gray-300 font-medium">{pj}</td>
+                  <td colSpan={activeMenu === 'ISM' ? 4 : 6} className="p-2 border border-gray-300 font-medium">{pj}</td>
                 </tr>
                 <tr className="bg-gray-50">
-                  <td className="p-2 border border-gray-300 text-center text-gray-500 font-mono" colSpan={activeMenu === 'ISM' ? 7 : 7}></td>
+                  <td className="p-2 border border-gray-300 text-center text-gray-500 font-mono" colSpan={activeMenu === 'ISM' ? 7 : 8}></td>
                 </tr>
 
                 {BLOCKS.map((b, i) => {
@@ -1434,7 +1444,7 @@ export default function App() {
                   const status = b.defaultStatus || (batches.length ? "ON" : "OFF");
 
                   return Array.from({ length: rows }).map((_, r) => {
-                    const bt = batches[r] || { wo: "", batch: "", item: "", cek: "", status: "", counter: "", runtime: "", ket: "", isCarryOver: false };
+                    const bt = batches[r] || { wo: "", batch: "", item: "", cek: "", status: "", counter: "", runtime: "", jumlahBox: "", ket: "", isCarryOver: false };
                     const hasBatch = Boolean(bt.batch);
                     const woDisplay = activeMenu === 'SHIFT' ? getFourDigitWO(bt.wo) : bt.wo;
                     const cekCls = hasBatch ? (bt.cek ? "bg-[#e2efda]" : "bg-[#fde2e2]") : "";
@@ -1502,6 +1512,17 @@ export default function App() {
                         {activeMenu === 'SHIFT' && (
                           <td className="p-1.5 border border-gray-300 bg-gray-50 text-center text-xs font-medium text-gray-700">
                             {displayRuntime(b.name, bt)}
+                          </td>
+                        )}
+                        {activeMenu === 'SHIFT' && (
+                          <td className="p-1 border border-gray-300">
+                            <input
+                              type="text"
+                              value={b.name === "PACKING TABLET SWEETENER" ? (bt.jumlahBox || "") : ""}
+                              onChange={e => handleEdit(i, r, "jumlahBox", e.target.value)}
+                              placeholder="Jumlah Box"
+                              className="w-full p-1 text-center bg-transparent outline-none focus:bg-white rounded text-xs"
+                            />
                           </td>
                         )}
                       </tr>
