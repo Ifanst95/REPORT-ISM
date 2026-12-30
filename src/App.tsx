@@ -175,9 +175,23 @@ export default function App() {
     return bt.runtime || "";
   };
 
-  const runtimeFor = (batch: string, wo: string): string =>
-    runtimeMapRef.current[normalizeBatchKey(batch)] ||
-    runtimeMapRef.current["WO:" + normalizeWO(wo)] || "";
+  // ISM_Proper: CPF6L untuk 6 LINE C01-C19, CPF10L untuk 10 Line 1-4
+  // dan Filling OMAG. Runtime dicocokkan per grup mesin supaya batch yang
+  // sama di grup lain tidak tertukar.
+  const runtimeGroup = (mesin: string): string => {
+    const m = String(mesin || "").toUpperCase();
+    if (m.includes("CPF6L") || m.startsWith("6 LINE")) return "6L";
+    if (m.includes("CPF10L") || m.startsWith("10 LINE") || m.includes("OMAG")) return "10L";
+    return "";
+  };
+
+  const runtimeFor = (batch: string, wo: string, machineName = ""): string => {
+    const batchKey = normalizeBatchKey(batch);
+    const group = runtimeGroup(machineName);
+    return (group && runtimeMapRef.current[batchKey + "|" + group]) ||
+      runtimeMapRef.current[batchKey] ||
+      runtimeMapRef.current["WO:" + normalizeWO(wo)] || "";
+  };
 
   const parseCSV = (text: string): string[][] => {
     const rows: string[][] = [];
@@ -330,7 +344,7 @@ export default function App() {
           cek: activeMenu === 'SHIFT' ? x.item : "",
           status: statusMapRef.current[normalizeWO(x.wo)] || "",
           counter: counterMapRef.current[normalizeBatchKey(x.batch)] || "",
-          runtime: runtimeFor(x.batch, x.wo),
+          runtime: runtimeFor(x.batch, x.wo, b.name),
           ket: "",
           isCarryOver: x.isCarryOver
         }));
@@ -426,14 +440,15 @@ export default function App() {
       let rows = 0;
       wb.SheetNames.forEach(sn => {
         const data = XLSX.utils.sheet_to_json<any[]>(wb.Sheets[sn], { header: 1, raw: true, defval: "" });
-        let headerIdx = -1, batchCol = -1, woCol = -1, runtimeCol = -1;
+        let headerIdx = -1, batchCol = -1, woCol = -1, runtimeCol = -1, mesinCol = -1;
         for (let i = 0; i < data.length; i++) {
           const cells = (data[i] || []).map(normalizeHeaderCell);
           let r = cells.findIndex(c => c === "total runtime");
           if (r < 0) r = cells.findIndex(c => c.includes("runtime") || c.includes("run time") || c.includes("jam jalan") || c.includes("waktu jalan"));
           const b = cells.findIndex(c => c.includes("batch"));
           const w = cells.findIndex(c => c === "no wo" || c === "no wo by csr" || c.includes("wo"));
-          if (r >= 0 && (b >= 0 || w >= 0)) { headerIdx = i; runtimeCol = r; batchCol = b; woCol = w; break; }
+          const mc = cells.findIndex(c => c.includes("mesin") || c.includes("machine"));
+          if (r >= 0 && (b >= 0 || w >= 0)) { headerIdx = i; runtimeCol = r; batchCol = b; woCol = w; mesinCol = mc; break; }
         }
         if (headerIdx < 0) return;
         data.slice(headerIdx + 1).forEach(row => {
@@ -441,16 +456,18 @@ export default function App() {
           if (!runtime) return;
           const batchKey = batchCol >= 0 ? normalizeBatchKey(row[batchCol]) : "";
           const woKey = woCol >= 0 ? normalizeWO(row[woCol]) : "";
-          if (batchKey) map[batchKey] = runtime;
+          const group = runtimeGroup(mesinCol >= 0 ? String(row[mesinCol] ?? "") : sn);
+          if (batchKey && group) map[batchKey + "|" + group] = runtime;
+          else if (batchKey) map[batchKey] = runtime;
           if (woKey) map["WO:" + woKey] = runtime;
           if (batchKey || woKey) rows++;
         });
       });
       runtimeMapRef.current = map;
       let filled = 0;
-      const updatedState = stateRef.current.map(block => ({
+      const updatedState = stateRef.current.map((block, bi) => ({
         batches: block.batches.map(bt => {
-          const runtime = runtimeFor(bt.batch, bt.wo);
+          const runtime = runtimeFor(bt.batch, bt.wo, BLOCKS[bi].name);
           if (runtime && !String(bt.counter || "").trim()) filled++;
           return { ...bt, runtime };
         }),
