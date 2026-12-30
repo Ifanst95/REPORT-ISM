@@ -226,8 +226,9 @@ export default function App() {
     return hours % 1 === 0 ? String(hours) : hours.toFixed(2);
   };
 
-  // Ifan (30 Des 2026): satuan runtime FORMING KORSCH dan PACKING TABLET
-  // SWEETENER khusus menit, mesin lain tetap jam desimal.
+  // Ifan (30 Des 2026): satuan runtime FORMING KORSCH khusus menit;
+  // TOTAL RUNTIME PACKING TABLET SWEETENER diisi Jumlah Box Packing
+  // ISM_Proper CPP_TABLET apa adanya. Keduanya tidak dihitung dari counter.
   const isRuntimeMinutesBlock = (machineName: string): boolean =>
     machineName === "FORMING KORSCH" || machineName === "PACKING TABLET SWEETENER";
   const formatRuntimeMinutes = (raw: any): string => {
@@ -290,6 +291,7 @@ export default function App() {
       runtimeMapRef.current[batchKey] ||
       runtimeMapRef.current["WO:" + woKey] ||
       runtimeMapRef.current["WO:" + getFourDigitWO(woKey)] || "";
+    if (machineName === "PACKING TABLET SWEETENER") return "";
     return isRuntimeMinutesBlock(machineName) && found ? formatRuntimeMinutes(found) : found;
   };
 
@@ -543,10 +545,10 @@ export default function App() {
       // PACKING OMAG di REPORT SHIFT diisi dari ISM_Proper langsung:
       // NO WO = No. WO, NO BATCH = No Batch, ITEM = Nama Produk.
       const properBlocks = ["FORMING KORSCH", "PACKING TABLET SWEETENER", "PACKING OMAG"];
-      const properRows: Record<string, { wo: string; batch: string; item: string; runtimeMin: string; jumlahSdm: string }[]> = {};
+      const properRows: Record<string, { wo: string; batch: string; item: string; runtimeMin: string; jumlahSdm: string; jumlahBoxPacking: string }[]> = {};
       wb.SheetNames.forEach(sn => {
         const data = XLSX.utils.sheet_to_json<any[]>(wb.Sheets[sn], { header: 1, raw: true, defval: "" });
-        let headerIdx = -1, batchCol = -1, woCol = -1, runtimeCol = -1, mesinCol = -1, produkCol = -1, sheetCol = -1, tanggalCol = -1, shiftCol = -1, sdmCol = -1;
+        let headerIdx = -1, batchCol = -1, woCol = -1, runtimeCol = -1, mesinCol = -1, produkCol = -1, sheetCol = -1, tanggalCol = -1, shiftCol = -1, sdmCol = -1, boxCol = -1;
         for (let i = 0; i < data.length; i++) {
           const cells = (data[i] || []).map(normalizeHeaderCell);
           // Koreksi Ifan (30 Des 2026): runtime FORMING KORSCH dari kolom
@@ -565,7 +567,10 @@ export default function App() {
           // Ifan (30 Des 2026): COUNTER PACKING TABLET SWEETENER diisi
           // Jumlah_SDM dari ISM_Proper sheet CPP_TABLET.
           const sdc = cells.findIndex(c => c === "jumlah sdm" || c.split(" ").includes("sdm"));
-          if ((r >= 0 || pc >= 0) && (b >= 0 || w >= 0)) { headerIdx = i; runtimeCol = r; batchCol = b; woCol = w; mesinCol = mc; produkCol = pc; sheetCol = sc; tanggalCol = tc; shiftCol = shc; sdmCol = sdc; break; }
+          // Ifan (30 Des 2026): TOTAL RUNTIME PACKING TABLET SWEETENER
+          // diisi Jumlah Box Packing dari ISM_Proper sheet CPP_TABLET.
+          const bxc = cells.findIndex(c => c === "jumlah box packing" || (c.split(" ").includes("box") && c.split(" ").includes("packing")));
+          if ((r >= 0 || pc >= 0) && (b >= 0 || w >= 0)) { headerIdx = i; runtimeCol = r; batchCol = b; woCol = w; mesinCol = mc; produkCol = pc; sheetCol = sc; tanggalCol = tc; shiftCol = shc; sdmCol = sdc; boxCol = bxc; break; }
         }
         if (headerIdx < 0) return;
         data.slice(headerIdx + 1).forEach(row => {
@@ -611,7 +616,9 @@ export default function App() {
               if (!properRows[blockName]) properRows[blockName] = [];
               const list = properRows[blockName];
               const sdmRaw = sdmCol >= 0 ? row[sdmCol] : "";
-              const entry = { wo, batch, item, runtimeMin: isRuntimeMinutesBlock(blockName) && runtimeCol >= 0 ? formatRuntimeMinutes(row[runtimeCol]) : "", jumlahSdm: sdmRaw === null || sdmRaw === undefined ? "" : String(sdmRaw).trim() };
+              const boxRaw = boxCol >= 0 ? row[boxCol] : "";
+              const boxNum = boxRaw === null || boxRaw === undefined || String(boxRaw).trim() === "" ? NaN : Number(String(boxRaw).replace(",", "."));
+              const entry = { wo, batch, item, runtimeMin: isRuntimeMinutesBlock(blockName) && runtimeCol >= 0 ? formatRuntimeMinutes(row[runtimeCol]) : "", jumlahSdm: sdmRaw === null || sdmRaw === undefined ? "" : String(sdmRaw).trim(), jumlahBoxPacking: isNaN(boxNum) ? String(boxRaw ?? "").trim() : (boxNum % 1 === 0 ? String(boxNum) : String(boxNum)) };
               const dup = list.findIndex(x => x.wo === wo && x.batch === batch);
               if (dup >= 0) list[dup] = entry;
               else list.push(entry);
@@ -650,7 +657,7 @@ export default function App() {
               counter: blockName === "PACKING TABLET SWEETENER" ? x.jumlahSdm : (counterMapRef.current[normalizeBatchKey(x.batch)] || ""),
               // Runtime blok sheet-khusus (CPT_Forming/CPP_TABLET) hanya
               // dari sheet itu; kosong bila sheet itu tidak ada runtime-nya.
-              runtime: x.runtimeMin || (isRuntimeMinutesBlock(blockName) ? "" : runtimeFor(x.batch, x.wo, blockName)),
+              runtime: blockName === "PACKING TABLET SWEETENER" ? x.jumlahBoxPacking : (x.runtimeMin || (isRuntimeMinutesBlock(blockName) ? "" : runtimeFor(x.batch, x.wo, blockName))),
               ket: "",
               isCarryOver: false,
             })),
