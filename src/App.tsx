@@ -125,6 +125,18 @@ export default function App() {
   const runtimeMapRef = useRef<Record<string, string>>({}); // kunci: batchKey dan "WO:"+woKey
   const cekEventsRef = useRef<CekBautEvent[]>([]);
   const perMesinRef = useRef<Record<string, { jam: Date; wo: string; batch: string; item: string }[]>>({});
+  // Blok proper REPORT SHIFT sumbernya ISM_Proper per tanggal+shift.
+  // Kunci ini menandai tanggal+shift data proper yang sedang tampil,
+  // supaya data basi tidak dipertahankan/ditampilkan untuk tanggal lain.
+  const properKeyRef = useRef<string>("");
+  const PROPER_SHIFT_BLOCKS = ["FORMING KORSCH", "PACKING TABLET SWEETENER", "PACKING OMAG"];
+  const clearProperBlocks = () => {
+    properKeyRef.current = "";
+    const cleared = stateRef.current.map((block, i) =>
+      PROPER_SHIFT_BLOCKS.includes(BLOCKS_SHIFT[i]?.name || "") ? { batches: [] } : block);
+    stateRef.current = cleared;
+    setState(cleared);
+  };
 
   const addMsg = (text: string) => {
     setMsg(prev => prev + "\n" + text);
@@ -255,7 +267,9 @@ export default function App() {
           + num(/(\d+(?:[.,]\d+)?)\s*menit/i)
           + num(/(\d+(?:[.,]\d+)?)\s*detik/i) / 60;
       } else {
-        const hm = str.match(/^(\d+)[:.](\d{2})(?:[:.](\d{2}))?$/);
+        // Hanya titik dua yang berarti jam:menit; titik adalah desimal
+        // (mis. "3.10" jam desimal = 186 menit, bukan 3 jam 10 menit).
+        const hm = str.match(/^(\d+):(\d{2})(?::(\d{2}))?$/);
         if (hm && Number(hm[2]) < 60) {
           minutes = Number(hm[1]) * 60 + Number(hm[2]) + Number(hm[3] || 0) / 60;
         } else {
@@ -359,7 +373,18 @@ export default function App() {
       runtimeMapRef.current[batchKey] ||
       runtimeMapRef.current["WO:" + woKey] ||
       runtimeMapRef.current["WO:" + getFourDigitWO(woKey)] || "";
-    return isRuntimeMinutesBlock(machineName) && found ? formatRuntimeMinutes(found) : found;
+    // Peta runtime generik menyimpan jam desimal; konversi ke menit
+    // langsung (3.10 jam = 186 menit), jangan lewat formatRuntimeMinutes
+    // yang menafsirkan ulang teksnya (3 jam 6 menit pernah jadi 191).
+    if (isRuntimeMinutesBlock(machineName) && found) {
+      const hours = parseFloat(found);
+      if (!isNaN(hours) && hours > 0) {
+        const minutes = hours * 60;
+        return minutes % 1 === 0 ? String(minutes) : minutes.toFixed(2);
+      }
+      return "";
+    }
+    return found;
   };
 
   // Ifan (30 Des 2026): TOTAL RUNTIME PACKING TABLET SWEETENER dari
@@ -496,10 +521,18 @@ export default function App() {
 
       let total = 0, onCount = 0;
       const updatedState = BLOCKS.map((b, bi) => {
-        // PACKING OMAG REPORT SHIFT tidak diisi dari CSR; barisnya dari
-        // ISM_Proper CPP OMAG_V2 lewat Tarik Runtime, jadi pertahankan
-        // baris yang sudah tertarik supaya runtime-nya tidak hilang.
-        if (activeMenu === 'SHIFT' && b.name === "PACKING OMAG") return stateRef.current[bi] || { batches: [] };
+        // Blok proper REPORT SHIFT (FORMING KORSCH, PACKING TABLET
+        // SWEETENER, PACKING OMAG) tidak diisi dari CSR; barisnya dari
+        // ISM_Proper lewat Tarik Runtime. Tarik CSR saja sesudah Tarik
+        // Runtime tidak boleh membangun ulangnya dari counter Infoshift
+        // (COUNTER TABLET = Jumlah_SDM, runtime KORSCH menit) — pertahankan
+        // baris yang sudah tertarik untuk tanggal+shift yang sama, dan
+        // kosongkan bila tanggal+shift-nya beda (data basi).
+        if (activeMenu === 'SHIFT' && PROPER_SHIFT_BLOCKS.includes(b.name)) {
+          return properKeyRef.current === `${tanggal}|${shift}`
+            ? (stateRef.current[bi] || { batches: [] })
+            : { batches: [] };
+        }
         const list = (perMesin[b.name] || []).sort((a, c) => a.jam.getTime() - c.jam.getTime());
         const before = list.filter(x => x.jam < win.start && x.jam >= new Date(win.start.getTime() - lookbackHours * 3600 * 1000));
         const during = list.filter(x => x.jam >= win.start && x.jam < win.end);
@@ -868,11 +901,11 @@ export default function App() {
             })),
           };
         }
-        // PACKING TABLET SWEETENER per shift saja: bila CPP_TABLET
-        // tidak ada baris untuk tanggal+shift terpilih, bloknya
-        // dikosongkan, jangan membawa baris/nilai shift atau hari
-        // sebelumnya.
-        if (activeMenu === 'SHIFT' && blockName === "PACKING TABLET SWEETENER") {
+        // Blok proper per tanggal+shift saja: bila ISM_Proper tidak
+        // ada baris untuk tanggal+shift terpilih, bloknya dikosongkan,
+        // jangan membawa baris/nilai tanggal atau shift sebelumnya
+        // seolah data tanggal baru.
+        if (activeMenu === 'SHIFT' && PROPER_SHIFT_BLOCKS.includes(blockName)) {
           return { batches: [] };
         }
         return {
@@ -889,6 +922,7 @@ export default function App() {
           }),
         };
       });
+      if (activeMenu === 'SHIFT') properKeyRef.current = `${tanggal}|${shift}`;
       stateRef.current = updatedState;
       setState(updatedState);
       addMsg(`Runtime ISM_Proper terbaca: ${rows} baris, ${filled} batch tanpa counter terisi runtime-nya.` +
@@ -995,10 +1029,11 @@ export default function App() {
       }
 
       const updatedState = stateRef.current.map((block, bi) => ({
-        // PACKING OMAG REPORT SHIFT barisnya dari ISM_Proper CPP
-        // OMAG_V2; upload Infoshift tidak mengosongkannya, Tarik
-        // Runtime sesudah upload mengisi ulang per No WO/No BATCH.
-        batches: activeMenu === 'SHIFT' && BLOCKS[bi]?.name === "PACKING OMAG" ? block.batches : block.batches.map(bt => {
+        // Blok proper REPORT SHIFT barisnya dari ISM_Proper; upload
+        // Infoshift tidak menimpa COUNTER/runtime-nya (COUNTER TABLET
+        // Jumlah_SDM, bukan counter Infoshift), Tarik Runtime sesudah
+        // upload mengisi ulang per tanggal+shift.
+        batches: activeMenu === 'SHIFT' && PROPER_SHIFT_BLOCKS.includes(BLOCKS[bi]?.name || "") ? block.batches : block.batches.map(bt => {
           if (activeMenu === 'ISM') {
             const key = normalizeWO(bt.wo);
             if (key && statusMap[key]) {
@@ -1084,16 +1119,23 @@ export default function App() {
 
     const merges: XLSX.Range[] = [];
 
+    // Batch melebihi slot blok (mis. 6 batch di blok 5 baris) tidak
+    // boleh menimpa baris blok berikutnya: blok sesudahnya digeser
+    // turun sejumlah kelebihan baris, sama seperti preview yang
+    // menampilkan semua batch.
+    let extraRows = 0;
     BLOCKS.forEach((b, i) => {
       const batches = state[i].batches;
       const rows = Math.max(b.slots, batches.length);
+      const start = b.start + extraRows;
+      extraRows += rows - b.slots;
       const st = b.defaultStatus || (batches.length ? "ON" : "OFF");
-      
+
       if (activeMenu === 'ISM') {
-        merges.push({ s: { r: b.start - 1, c: 0 }, e: { r: b.start + rows - 2, c: 0 } });
-        merges.push({ s: { r: b.start - 1, c: 1 }, e: { r: b.start + rows - 2, c: 1 } });
+        merges.push({ s: { r: start - 1, c: 0 }, e: { r: start + rows - 2, c: 0 } });
+        merges.push({ s: { r: start - 1, c: 1 }, e: { r: start + rows - 2, c: 1 } });
       } else {
-        merges.push({ s: { r: b.start - 1, c: 0 }, e: { r: b.start + rows - 2, c: 0 } });
+        merges.push({ s: { r: start - 1, c: 0 }, e: { r: start + rows - 2, c: 0 } });
       }
 
       for (let r = 0; r < rows; r++) {
@@ -1101,7 +1143,7 @@ export default function App() {
         const hasData = bt && (String(bt.wo || "").trim() !== "" || String(bt.batch || "").trim() !== "" || String(bt.status || "").trim() !== "" || String(bt.counter || "").trim() !== "");
         const woDisplay = hasData ? (activeMenu === 'SHIFT' ? getFourDigitWO(bt.wo) : bt.wo) : "";
         if (activeMenu === 'ISM') {
-          aoa[b.start + r - 1] = [
+          aoa[start + r - 1] = [
             r === 0 ? b.name : "",
             r === 0 ? st : "",
             woDisplay,
@@ -1117,7 +1159,7 @@ export default function App() {
           const showCounter =
             b.name === "PACKING TABLET SWEETENER" || b.name === "PACKING OMAG";
           const extraEmptyCols = showCounter ? ["", ""] : [];
-          aoa[b.start + r - 1] = [
+          aoa[start + r - 1] = [
             r === 0 ? b.name : "",
             woDisplay,
             hasData ? bt.batch : "",
@@ -1173,7 +1215,7 @@ export default function App() {
               <input 
                 type="date" 
                 value={tanggal} 
-                onChange={e => setTanggal(e.target.value)}
+                onChange={e => { setTanggal(e.target.value); clearProperBlocks(); }}
                 className="w-full p-2.5 border border-gray-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-[#548235] outline-none"
               />
             </div>
@@ -1183,7 +1225,7 @@ export default function App() {
               </label>
               <select 
                 value={shift} 
-                onChange={e => setShift(e.target.value)}
+                onChange={e => { setShift(e.target.value); clearProperBlocks(); }}
                 className="w-full p-2.5 border border-gray-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-[#548235] outline-none"
               >
                 <option value="1">Shift 1</option>
