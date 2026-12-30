@@ -48,7 +48,7 @@ const BLOCKS: MachineBlock[] = [];
   BLOCKS.push({ name: "10 LINE 2", start: 101, slots: 5 });
   BLOCKS.push({ name: "10 LINE 3", start: 106, slots: 5 });
   BLOCKS.push({ name: "10 LINE 4", start: 111, slots: 5 });
-  BLOCKS.push({ name: "Filling OMAG", start: 116, slots: 7 });
+  BLOCKS.push({ name: "10 Line OMAG", start: 116, slots: 7 });
   BLOCKS.push({ name: "Packing OMAG", start: 123, slots: 5 });
   BLOCKS.push({ name: "Packing OMAG", start: 128, slots: 14, defaultStatus: "Pendingan " });
 })();
@@ -118,7 +118,7 @@ export default function App() {
     m = str.match(/10\s*line\s*0?(\d+)/i);
     if (m) return "10 LINE " + (+m[1]);
     if (/omag/i.test(str) && /packing/i.test(str)) return "Packing OMAG";
-    if (/omag/i.test(str)) return "Filling OMAG";
+    if (/omag/i.test(str)) return "10 Line OMAG";
     return str.toUpperCase();
   };
 
@@ -135,10 +135,10 @@ export default function App() {
       } else if (num >= 13 && num <= 19) {
         divisor = 510;
       }
+    } else if (upper.includes("10 LINE OMAG")) {
+      divisor = 600;
     } else if (upper.startsWith("10 LINE")) {
       divisor = 1000;
-    } else if (upper.includes("FILLING OMAG")) {
-      divisor = 600;
     } else if (upper.includes("PACKING OMAG")) {
       divisor = 600;
     }
@@ -176,7 +176,7 @@ export default function App() {
   };
 
   // ISM_Proper: CPF6L untuk 6 LINE C01-C19, CPF10L untuk 10 Line 1-4
-  // dan Filling OMAG. Runtime dicocokkan per grup mesin supaya batch yang
+  // dan 10 Line OMAG. Runtime dicocokkan per grup mesin supaya batch yang
   // sama di grup lain tidak tertukar.
   const runtimeGroup = (mesin: string): string => {
     const m = String(mesin || "").toUpperCase();
