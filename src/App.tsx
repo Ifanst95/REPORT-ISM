@@ -220,8 +220,10 @@ export default function App() {
     return hours % 1 === 0 ? String(hours) : hours.toFixed(2);
   };
 
-  // Ifan (30 Des 2026): satuan runtime FORMING KORSCH khusus menit,
-  // mesin lain tetap jam desimal.
+  // Ifan (30 Des 2026): satuan runtime FORMING KORSCH dan PACKING TABLET
+  // SWEETENER khusus menit, mesin lain tetap jam desimal.
+  const isRuntimeMinutesBlock = (machineName: string): boolean =>
+    machineName === "FORMING KORSCH" || machineName === "PACKING TABLET SWEETENER";
   const formatRuntimeMinutes = (raw: any): string => {
     const hours = parseFloat(formatRuntime(raw));
     if (isNaN(hours) || hours <= 0) return "";
@@ -232,7 +234,7 @@ export default function App() {
   // TOTAL RUNTIME: ada counter -> hitung dari counter. Tidak ada counter
   // dari Infoshift Fillpack -> counter kosong, runtime dari ISM_Proper.
   const displayRuntime = (machineName: string, bt: BatchItem): string => {
-    if (machineName === "FORMING KORSCH") return bt.runtime || "";
+    if (isRuntimeMinutesBlock(machineName)) return bt.runtime || "";
     if (String(bt.counter || "").trim()) {
       const calc = calcTotalRuntime(machineName, bt.counter);
       if (calc) return calc;
@@ -258,7 +260,7 @@ export default function App() {
       runtimeMapRef.current[batchKey] ||
       runtimeMapRef.current["WO:" + woKey] ||
       runtimeMapRef.current["WO:" + getFourDigitWO(woKey)] || "";
-    return machineName === "FORMING KORSCH" && found ? formatRuntimeMinutes(found) : found;
+    return isRuntimeMinutesBlock(machineName) && found ? formatRuntimeMinutes(found) : found;
   };
 
   const parseCSV = (text: string): string[][] => {
@@ -541,13 +543,18 @@ export default function App() {
           // Kode sheet CPF_/CPP_ bukan nama mesin blok proper.
           if (properBlocks.includes(blockName) && !/^(cpf|cpp)[_ ]/i.test(mesin || sn) && (wo || batch)) {
             // Ifan (30 Des 2026): FORMING KORSCH memakai sheet CPT_Forming
-            // di ISM_Proper, disesuaikan dengan shift serta isian di web
+            // dan PACKING TABLET SWEETENER memakai sheet CPP_TABLET di
+            // ISM_Proper, disesuaikan dengan shift serta isian di web
             // (tanggal + shift yang dipilih), termasuk runtime satuan menit.
             // Mirror lama tanpa kolom Sheet/Tanggal/Shift tetap diterima
             // sampai sinkronisasi berikutnya membawa kolom itu.
+            const properSheet: Record<string, RegExp> = {
+              "FORMING KORSCH": /^cpt[_ ]?forming$/i,
+              "PACKING TABLET SWEETENER": /^cpp[_ ]?tablet$/i,
+            };
             let accept = true;
-            if (blockName === "FORMING KORSCH") {
-              if (sheetName && !/^cpt[_ ]?forming$/i.test(sheetName)) accept = false;
+            if (properSheet[blockName]) {
+              if (sheetName && !properSheet[blockName].test(sheetName)) accept = false;
               if (accept && rowShift) {
                 const shNum = rowShift.match(/\d+/);
                 if (!shNum || Number(shNum[0]) !== Number(shift)) accept = false;
@@ -561,7 +568,7 @@ export default function App() {
             if (accept) {
               if (!properRows[blockName]) properRows[blockName] = [];
               const list = properRows[blockName];
-              const entry = { wo, batch, item, runtimeMin: blockName === "FORMING KORSCH" && runtimeCol >= 0 ? formatRuntimeMinutes(row[runtimeCol]) : "" };
+              const entry = { wo, batch, item, runtimeMin: isRuntimeMinutesBlock(blockName) && runtimeCol >= 0 ? formatRuntimeMinutes(row[runtimeCol]) : "" };
               const dup = list.findIndex(x => x.wo === wo && x.batch === batch);
               if (dup >= 0) list[dup] = entry;
               else list.push(entry);
@@ -596,7 +603,9 @@ export default function App() {
               cek: x.item,
               status: "",
               counter: counterMapRef.current[normalizeBatchKey(x.batch)] || "",
-              runtime: x.runtimeMin || runtimeFor(x.batch, x.wo, blockName),
+              // Runtime blok sheet-khusus (CPT_Forming/CPP_TABLET) hanya
+              // dari sheet itu; kosong bila sheet itu tidak ada runtime-nya.
+              runtime: x.runtimeMin || (isRuntimeMinutesBlock(blockName) ? "" : runtimeFor(x.batch, x.wo, blockName)),
               ket: "",
               isCarryOver: false,
             })),
