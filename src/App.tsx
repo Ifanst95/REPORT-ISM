@@ -263,15 +263,34 @@ export default function App() {
     return minutes % 1 === 0 ? String(minutes) : minutes.toFixed(2);
   };
 
+  // Ifan (30 Des 2026): TOTAL RUNTIME semua blok dibulatkan ke bilangan
+  // bulat, tanpa koma/desimal, di preview maupun download Excel.
+  // Pembulatan dilakukan di tampilan akhir supaya penjumlahan runtime
+  // beberapa baris tetap akurat sebelum dibulatkan.
+  const roundRuntime = (value: string): string => {
+    const str = String(value || "").trim();
+    if (!str) return "";
+    let normalized = str.replace(/\s/g, "");
+    if (normalized.includes(",") && normalized.includes(".")) {
+      normalized = normalized.lastIndexOf(",") > normalized.lastIndexOf(".")
+        ? normalized.replace(/\./g, "").replace(",", ".")
+        : normalized.replace(/,/g, "");
+    } else {
+      normalized = normalized.replace(",", ".");
+    }
+    const num = Number(normalized);
+    return Number.isFinite(num) ? String(Math.round(num)) : str;
+  };
+
   // TOTAL RUNTIME: ada counter -> hitung dari counter. Tidak ada counter
   // dari Infoshift Fillpack -> counter kosong, runtime dari ISM_Proper.
   const displayRuntime = (machineName: string, bt: BatchItem): string => {
-    if (isRuntimeMinutesBlock(machineName)) return bt.runtime || "";
+    if (isRuntimeMinutesBlock(machineName)) return roundRuntime(bt.runtime || "");
     if (String(bt.counter || "").trim()) {
       const calc = calcTotalRuntime(machineName, bt.counter);
-      if (calc) return calc;
+      if (calc) return roundRuntime(calc);
     }
-    return bt.runtime || "";
+    return roundRuntime(bt.runtime || "");
   };
 
   // ISM_Proper: CPF6L untuk 6 LINE C01-C19, CPF10L untuk 10 Line 1-4
@@ -926,7 +945,7 @@ export default function App() {
     if (activeMenu === 'ISM') {
       aoa[4] = ["MESIN", "STATUS MESIN \nON/OFF", "NO WO BY CSR", "NO BATCH", "CEK BAUT AWAL SHIFT ATAU GANTI BATCH", "STATUS REPORT PORTAL"];
     } else {
-      aoa[4] = ["MESIN", "NO WO BY CSR", "NO BATCH", "ITEM", "TOTAL RUNTIME"];
+      aoa[4] = ["MESIN", "NO WO BY CSR", "NO BATCH", "ITEM", "COUNTER", "TOTAL RUNTIME"];
     }
 
     const merges: XLSX.Range[] = [];
@@ -945,7 +964,7 @@ export default function App() {
 
       for (let r = 0; r < rows; r++) {
         const bt = batches[r];
-        const hasData = bt && (String(bt.wo || "").trim() !== "" || String(bt.batch || "").trim() !== "" || String(bt.status || "").trim() !== "");
+        const hasData = bt && (String(bt.wo || "").trim() !== "" || String(bt.batch || "").trim() !== "" || String(bt.status || "").trim() !== "" || String(bt.counter || "").trim() !== "");
         const woDisplay = hasData ? (activeMenu === 'SHIFT' ? getFourDigitWO(bt.wo) : bt.wo) : "";
         if (activeMenu === 'ISM') {
           aoa[b.start + r - 1] = [
@@ -958,17 +977,18 @@ export default function App() {
           ];
         } else {
           // Ifan (30 Des 2026): khusus PACKING TABLET SWEETENER dan
-          // PACKING OMAG, tambahkan 2 kolom kosong setelah Counter
-          // (sebelum TOTAL RUNTIME) pada download Excel.
-          const extraEmptyCols =
-            b.name === "PACKING TABLET SWEETENER" || b.name === "PACKING OMAG"
-              ? ["", ""]
-              : [];
+          // PACKING OMAG, data Counter dimunculkan pada download Excel,
+          // lalu 2 kolom kosong setelah Counter sebelum TOTAL RUNTIME.
+          // Blok mesin lain kolom Counter-nya kosong.
+          const showCounter =
+            b.name === "PACKING TABLET SWEETENER" || b.name === "PACKING OMAG";
+          const extraEmptyCols = showCounter ? ["", ""] : [];
           aoa[b.start + r - 1] = [
             r === 0 ? b.name : "",
             woDisplay,
             hasData ? bt.batch : "",
             hasData ? bt.item : "",
+            showCounter && hasData ? bt.counter : "",
             ...extraEmptyCols,
             hasData ? displayRuntime(b.name, bt) : ""
           ];
@@ -986,7 +1006,7 @@ export default function App() {
     } else {
       ws["!cols"] = [
         { wch: 24.08 }, { wch: 19.5 }, { wch: 13.86 }, { wch: 35 },
-        { wch: 18 }, { wch: 18 }, { wch: 18 }
+        { wch: 18 }, { wch: 18 }, { wch: 18 }, { wch: 18 }
       ];
     }
 
