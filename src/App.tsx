@@ -159,6 +159,84 @@ export default function App() {
     setMsg(prev => prev + "\n" + text);
   };
 
+  // Pemicu sinkronisasi SharePoint -> mirror Drive. Server tidak bisa login
+  // SharePoint dan sinkron berkala sudah dimatikan, jadi sebelum menarik
+  // mirror fOrBa/runtime web meminta sinkronisasi terbaru (POST
+  // /api/sync-request) lalu menunggu statusnya (poll GET /api/sync-status
+  // tiap 5 detik, maks 4 menit). Bila sinkron belum selesai/gagal, mirror
+  // tetap ditarik apa adanya sebagai data sinkron terakhir — tidak ada
+  // data palsu — dan pengguna bisa klik lagi.
+  const syncInFlightRef = useRef<Promise<string> | null>(null);
+  const mintaSinkron = (kind: 'forba' | 'runtime' | 'all'): Promise<string> => {
+    if (syncInFlightRef.current) return syncInFlightRef.current;
+    const run = (async (): Promise<string> => {
+      try {
+        addMsg("Meminta sinkronisasi data terbaru dari SharePoint, menunggu...");
+        const res = await fetch('/api/sync-request', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          cache: 'no-store',
+          body: JSON.stringify({ kind }),
+        });
+        if (!res.ok) {
+          let errDetail = `HTTP ${res.status}`;
+          try {
+            const errJson = await res.json();
+            if (errJson?.error) errDetail = errJson.error;
+          } catch { /* abaikan body non-JSON */ }
+          throw new Error(errDetail);
+        }
+        const data = await res.json();
+        if (data.status === 'recent') {
+          const jam = data.completedAt ? new Date(data.completedAt) : null;
+          addMsg("Data SharePoint baru saja disinkronkan" +
+            (jam && !isNaN(jam.getTime()) ? ` pukul ${jam.toLocaleTimeString('id-ID')}` : "") +
+            ", langsung menarik data terbaru.");
+          return 'recent';
+        }
+        if (data.status === 'done' || data.status === 'idle') return 'done';
+        if (data.status === 'failed') {
+          addMsg("Sinkronisasi terakhir gagal, menampilkan data sinkron terakhir. Klik lagi untuk mencoba sinkron ulang.");
+          return 'failed';
+        }
+        // pending/running: tunggu sampai selesai, maks 4 menit.
+        const deadline = Date.now() + 4 * 60 * 1000;
+        while (Date.now() < deadline) {
+          await new Promise(r => setTimeout(r, 5000));
+          let s: any = null;
+          try {
+            const sres = await fetch('/api/sync-status', { cache: 'no-store' });
+            if (sres.ok) s = await sres.json();
+          } catch { /* jaringan sesaat, lanjut poll sampai batas waktu */ }
+          if (!s) continue;
+          const cocok = !data.requestId || !s.requestId || s.requestId === data.requestId;
+          if (s.status === 'done' && cocok) {
+            addMsg("Sinkronisasi selesai, menarik data terbaru.");
+            return 'done';
+          }
+          if (s.status === 'failed' && cocok) {
+            addMsg("Sinkronisasi gagal" + (s.message ? `: ${s.message}` : "") +
+              ". Menampilkan data sinkron terakhir, klik lagi untuk mencoba lagi.");
+            return 'failed';
+          }
+          if (s.status === 'idle') return 'done';
+          if ((s.status === 'pending' || s.status === 'running') &&
+              s.expiresAt && Date.parse(s.expiresAt) < Date.now()) break;
+        }
+        addMsg("Sinkronisasi belum selesai dalam 4 menit, menampilkan data sinkron terakhir. Klik lagi untuk memeriksa/mencoba lagi.");
+        return 'timeout';
+      } catch (e: any) {
+        addMsg(`Permintaan sinkronisasi gagal: ${e.message}. Menampilkan data sinkron terakhir.`);
+        return 'error';
+      }
+    })();
+    syncInFlightRef.current = run;
+    run.finally(() => {
+      if (syncInFlightRef.current === run) syncInFlightRef.current = null;
+    });
+    return run;
+  };
+
   const shiftWindow = () => {
     const d = tanggal.split("-").map(Number);
     const jVal = shift === "1" ? jam1 : shift === "2" ? jam2 : jam3;
@@ -627,8 +705,9 @@ export default function App() {
     return true;
   };
 
-  const tarikFOrBa = async (): Promise<boolean> => {
-    setMsg("Menarik cek baut dari link fOrBa SharePoint...");
+  const tarikFOrBa = async (opts?: { skipSync?: boolean }): Promise<boolean> => {
+    if (!opts?.skipSync) await mintaSinkron('forba');
+    addMsg("Menarik cek baut dari link fOrBa SharePoint...");
     try {
       const res = await fetch('/api/fetch-forba', { cache: 'no-store' });
       if (!res.ok) {
@@ -647,15 +726,16 @@ export default function App() {
         : "fOrBa (SharePoint minta login, memakai data sinkronisasi terakhir)";
       return prosesFOrBa(buf, sumber);
     } catch (e: any) {
-      setMsg(`Tarik fOrBa gagal: ${e.message}`);
+      addMsg(`Tarik fOrBa gagal: ${e.message}`);
       return false;
     }
   };
 
   // Tarik runtime ISM_Proper (mirror hasil sinkronisasi SharePoint).
-  const tarikRuntime = async (): Promise<boolean> => {
+  const tarikRuntime = async (opts?: { skipSync?: boolean }): Promise<boolean> => {
+    if (!opts?.skipSync) await mintaSinkron('runtime');
     try {
-      const res = await fetch('/api/fetch-runtime');
+      const res = await fetch('/api/fetch-runtime', { cache: 'no-store' });
       if (!res.ok) {
         let errDetail = `HTTP ${res.status}`;
         try {
@@ -1076,7 +1156,7 @@ export default function App() {
       stateRef.current = newState;
       setState(newState);
       setMsg(`File ${file.name} berhasil diunggah: ${foundRows} baris data dibaca, ${matched} ${activeMenu === 'ISM' ? 'No WO' : 'nomer batch'} cocok terisi (${activeMenu === 'ISM' ? 'Status Report Portal' : 'Counter Infoshift Fillpack dari Qty Counter/Batch; batch tanpa counter dikosongkan, runtime-nya dari ISM_Proper'}).`);
-      if (activeMenu === 'SHIFT') await tarikRuntime();
+      if (activeMenu === 'SHIFT') await tarikRuntime({ skipSync: true });
     } catch (err: any) {
       setMsg(`Gagal memproses file: ${err.message}`);
     } finally {
@@ -1089,11 +1169,13 @@ export default function App() {
     setIsLoading(true);
     setMsg("Memulai penarikan data dari CSR Google Sheets...");
     const a = await tarikCSR();
+    // Sinkronkan dulu mirror fOrBa+runtime dari SharePoint, baru tarik.
+    await mintaSinkron('all');
     let b = true;
     if (activeMenu === 'ISM') {
-      b = await tarikFOrBa();
+      b = await tarikFOrBa({ skipSync: true });
     } else if (activeMenu === 'SHIFT') {
-      b = await tarikRuntime();
+      b = await tarikRuntime({ skipSync: true });
     }
     setIsLoading(false);
     addMsg(`Penarikan Selesai: CSR ${a ? 'berhasil' : 'gagal'}${activeMenu === 'ISM' ? `, fOrBa ${b ? 'berhasil' : 'gagal'}` : `, runtime ISM_Proper ${b ? 'berhasil' : 'gagal'}`}.`);
@@ -1567,7 +1649,7 @@ export default function App() {
 
           {activeMenu === 'ISM' && (
             <button
-              onClick={tarikFOrBa}
+              onClick={async () => { setIsLoading(true); await tarikFOrBa(); setIsLoading(false); }}
               disabled={isLoading}
               className="flex items-center gap-2 bg-[#70ad47] hover:bg-[#5b9038] text-white px-4 py-2.5 rounded-xl font-medium text-sm shadow transition disabled:opacity-50"
             >

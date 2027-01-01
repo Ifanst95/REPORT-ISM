@@ -1,4 +1,6 @@
 import express from 'express';
+import { randomUUID } from 'node:crypto';
+import { get, put } from '@vercel/blob';
 
 const app = express();
 app.use(express.json({ limit: '50mb' }));
@@ -216,6 +218,170 @@ app.get('/api/fetch-runtime', async (_req, res) => {
       "ISM_Proper SharePoint meminta login akun Nutrifood, jadi server tidak bisa menariknya langsung. " +
       "Sinkronisasi runtime sedang bermasalah, coba lagi beberapa saat."
   });
+});
+
+// ---------------------------------------------------------------------------
+// Pemicu sinkronisasi SharePoint -> mirror Drive.
+//
+// Server tidak bisa login SharePoint, jadi data fOrBa/ISM_Proper berasal
+// dari mirror Drive yang disinkronkan Baby. Sinkron berkala sudah dimatikan
+// atas perintah Ifan; sebagai gantinya tombol Tarik di web menulis flag
+// permintaan ke Vercel Blob (store private "report-ism-sync-flag"), hook
+// Muse mem-poll GET /api/sync-status, menjalankan sinkronisasi, lalu
+// menandai selesai lewat POST /api/sync-complete dengan requestId yang sama.
+// ---------------------------------------------------------------------------
+
+const SYNC_FLAG_PATH = 'sync-flag.json';
+const SYNC_REQUEST_TTL_MS = 10 * 60 * 1000; // permintaan kedaluwarsa 10 menit
+const SYNC_RECENT_MS = 3 * 60 * 1000; // sinkron <3 menit lalu dianggap masih segar
+
+type SyncKind = 'forba' | 'runtime' | 'all';
+
+interface SyncFlag {
+  requestId: string | null;
+  kind: SyncKind | null;
+  status: string; // idle | pending | running | done | failed (recent hanya respons)
+  requestedAt: string | null;
+  expiresAt: string | null;
+  completedAt: string | null;
+  lastCompletedAt: string | null;
+  lastStatus: string | null;
+  message: string | null;
+}
+
+function noStore(res: express.Response) {
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+}
+
+async function readSyncFlag(): Promise<SyncFlag | null> {
+  // useCache:false: selalu baca dari origin, jangan dari cache CDN,
+  // supaya status yang di-poll hook/web tidak basi.
+  const result = await get(SYNC_FLAG_PATH, { access: 'private', useCache: false });
+  if (!result || result.statusCode !== 200 || !result.stream) return null;
+  const text = await new Response(result.stream).text();
+  if (!text.trim()) return null;
+  const parsed = JSON.parse(text);
+  return {
+    requestId: parsed.requestId ?? null,
+    kind: parsed.kind ?? null,
+    status: parsed.status ?? 'idle',
+    requestedAt: parsed.requestedAt ?? null,
+    expiresAt: parsed.expiresAt ?? null,
+    completedAt: parsed.completedAt ?? null,
+    lastCompletedAt: parsed.lastCompletedAt ?? null,
+    lastStatus: parsed.lastStatus ?? null,
+    message: parsed.message ?? null,
+  };
+}
+
+async function writeSyncFlag(flag: SyncFlag): Promise<void> {
+  await put(SYNC_FLAG_PATH, JSON.stringify(flag), {
+    access: 'private',
+    allowOverwrite: true,
+    addRandomSuffix: false,
+    // Minimum yang diterima Vercel Blob adalah 60 detik; kebaruan bacaan
+    // dijaga lewat useCache:false pada get() di atas.
+    cacheControlMaxAge: 60,
+    contentType: 'application/json',
+  });
+}
+
+// POST /api/sync-request {kind:"forba"|"runtime"|"all"}
+// Anti-spam: permintaan pending/running yang belum kedaluwarsa dikembalikan
+// apa adanya (dedupe); sinkron yang baru selesai <3 menit lalu dijawab
+// status "recent" supaya web langsung menarik mirror tanpa sinkron ulang.
+app.post('/api/sync-request', async (req, res) => {
+  noStore(res);
+  const kind = req.body?.kind;
+  if (kind !== 'forba' && kind !== 'runtime' && kind !== 'all') {
+    return res.status(400).json({ error: 'kind harus "forba", "runtime", atau "all".' });
+  }
+  try {
+    const now = Date.now();
+    const flag = await readSyncFlag();
+
+    if (
+      flag &&
+      (flag.status === 'pending' || flag.status === 'running') &&
+      flag.expiresAt &&
+      Date.parse(flag.expiresAt) > now
+    ) {
+      return res.json(flag);
+    }
+
+    if (flag?.lastCompletedAt && now - Date.parse(flag.lastCompletedAt) < SYNC_RECENT_MS) {
+      return res.json({ ...flag, status: 'recent', completedAt: flag.lastCompletedAt });
+    }
+
+    const next: SyncFlag = {
+      requestId: randomUUID(),
+      kind,
+      status: 'pending',
+      requestedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + SYNC_REQUEST_TTL_MS).toISOString(),
+      completedAt: null,
+      lastCompletedAt: flag?.lastCompletedAt ?? null,
+      lastStatus:
+        flag?.lastStatus ??
+        (flag && (flag.status === 'done' || flag.status === 'failed') ? flag.status : null),
+      message: null,
+    };
+    await writeSyncFlag(next);
+    return res.json(next);
+  } catch (error: any) {
+    console.error('Error sync-request:', error.message);
+    return res.status(502).json({ error: `Gagal membuat permintaan sinkronisasi: ${error.message}` });
+  }
+});
+
+// GET /api/sync-status — di-poll hook Muse dan web. Tanpa data sensitif.
+app.get('/api/sync-status', async (_req, res) => {
+  noStore(res);
+  try {
+    const flag = await readSyncFlag();
+    return res.json(flag ?? { status: 'idle' });
+  } catch (error: any) {
+    console.error('Error sync-status:', error.message);
+    return res.status(502).json({ error: `Gagal membaca status sinkronisasi: ${error.message}` });
+  }
+});
+
+// POST /api/sync-complete {requestId, status:"done"|"failed"|"running", message?}
+// Hanya diterima bila requestId cocok dengan flag aktif; requestId acak
+// itulah kuncinya. "running" diterima sebagai tambahan supaya hook bisa
+// menandai sedang berjalan (anti-spam di sync-request mengenal status itu).
+app.post('/api/sync-complete', async (req, res) => {
+  noStore(res);
+  const { requestId, status, message } = req.body ?? {};
+  if (!requestId || typeof requestId !== 'string') {
+    return res.status(400).json({ error: 'requestId wajib diisi.' });
+  }
+  if (status !== 'done' && status !== 'failed' && status !== 'running') {
+    return res.status(400).json({ error: 'status harus "done", "failed", atau "running".' });
+  }
+  try {
+    const flag = await readSyncFlag();
+    if (!flag || flag.requestId !== requestId) {
+      return res.status(409).json({
+        error: 'requestId tidak cocok dengan permintaan sinkronisasi aktif.',
+        status: flag?.status ?? 'idle',
+      });
+    }
+    const nowIso = new Date().toISOString();
+    const next: SyncFlag = {
+      ...flag,
+      status,
+      message: typeof message === 'string' ? message : null,
+      completedAt: status === 'running' ? flag.completedAt : nowIso,
+      lastCompletedAt: status === 'done' ? nowIso : flag.lastCompletedAt,
+      lastStatus: status === 'running' ? flag.lastStatus : status,
+    };
+    await writeSyncFlag(next);
+    return res.json(next);
+  } catch (error: any) {
+    console.error('Error sync-complete:', error.message);
+    return res.status(502).json({ error: `Gagal menandai sinkronisasi selesai: ${error.message}` });
+  }
 });
 
 export default app;
